@@ -1,0 +1,177 @@
+@import "tailwindcss";
+
+/* Cyberpunk theme: dark background, neon cyan and magenta. Dark only for the pilot. */
+:root {
+  --neon-cyan: #22d3ee;
+  --neon-magenta: #e879f9;
+  --bg: #05050a;
+  --panel: #0b0b14;
+  --ok: #4ade80;
+  --bad: #f87171;
+  --text: #e5e7eb;
+  --muted: #9ca3af;
+  --font-body: "Noto Sans", "Noto Sans Devanagari", "Noto Sans Malayalam", system-ui, sans-serif;
+  --font-display: "Orbitron", "Noto Sans", system-ui, sans-serif;
+}
+
+html,
+body {
+  background: var(--bg);
+  color: var(--text);
+  margin: 0;
+  min-height: 100vh;
+  overflow-x: hidden; /* no horizontal scroll on phones */
+  font-family: var(--font-body);
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  background-image: radial-gradient(ellipse at top, rgba(34, 211, 238, 0.08), transparent 60%),
+    radial-gradient(ellipse at bottom, rgba(232, 121, 249, 0.08), transparent 60%);
+  background-attachment: fixed;
+}
+
+.neon-title {
+  font-family: var(--font-display);
+  letter-spacing: 0.15em;
+  color: var(--neon-cyan);
+  text-shadow: 0 0 12px var(--neon-cyan);
+}
+
+.neon-card {
+  background: var(--panel);
+  border: 1px solid color-mix(in srgb, var(--neon-magenta) 55%, transparent);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--neon-magenta) 25%, transparent);
+  border-radius: 14px;
+}
+
+.neon-button {
+  border: 1px solid color-mix(in srgb, var(--neon-cyan) 70%, transparent);
+  color: var(--neon-cyan);
+  border-radius: 12px;
+  min-height: 48px;
+  padding: 0 16px;
+  background: transparent;
+  box-shadow: 0 0 12px color-mix(in srgb, var(--neon-cyan) 25%, transparent);
+}
+
+.neon-button:disabled {
+  opacity: 0.4;
+}
+
+/* ---- Orb ------------------------------------------------------------- */
+
+.orb-stage {
+  position: relative;
+  width: 220px;
+  height: 220px;
+  margin: 0 auto;
+}
+
+.orb {
+  position: absolute;
+  inset: 40px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #e0faff 0%, var(--neon-cyan) 35%, #0e7490 70%, #042f3a 100%);
+  box-shadow: 0 0 30px var(--neon-cyan), 0 0 70px color-mix(in srgb, var(--neon-cyan) 50%, transparent);
+  border: none;
+  cursor: pointer;
+  transition: box-shadow 0.3s ease, background 0.3s ease;
+}
+
+.orb:focus-visible {
+  outline: 2px solid var(--neon-magenta);
+  outline-offset: 4px;
+}
+
+.orb--magenta {
+  background: radial-gradient(circle at 35% 30%, #fdf0ff 0%, var(--neon-magenta) 35%, #86198f 70%, #2e0431 100%);
+  box-shadow: 0 0 30px var(--neon-magenta), 0 0 70px color-mix(in srgb, var(--neon-magenta) 50%, transparent);
+}
+
+/* Listening: a slow breathing pulse. */
+.orb--listening {
+  animation: orb-pulse 2.4s ease-in-out infinite;
+}
+
+/* Recording the shopkeeper: a faster pulse in magenta. */
+.orb--recording {
+  animation: orb-pulse 1.1s ease-in-out infinite;
+}
+
+/* Thinking: a ring that spins around the orb. */
+.orb-ring {
+  position: absolute;
+  inset: 16px;
+  border-radius: 50%;
+  border: 3px solid transparent;
+  border-top-color: var(--neon-magenta);
+  border-right-color: color-mix(in srgb, var(--neon-magenta) 40%, transparent);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.orb--thinking .orb-ring {
+  opacity: 1;
+  animation: orb-spin 1.1s linear infinite;
+}
+
+/* Speaking: rings spread outward from the orb. */
+.orb-ripple {
+  position: absolute;
+  inset: 40px;
+  border-radius: 50%;
+  border: 2px solid var(--neon-magenta);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.orb--speaking .orb-ripple {
+  animation: orb-ripple 1.8s ease-out infinite;
+}
+
+.orb--speaking .orb-ripple:nth-child(2) {
+  animation-delay: 0.6s;
+}
+
+.orb--speaking .orb-ripple:nth-child(3) {
+  animation-delay: 1.2s;
+}
+
+@keyframes orb-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    filter: brightness(1);
+  }
+  50% {
+    transform: scale(1.08);
+    filter: brightness(1.25);
+  }
+}
+
+@keyframes orb-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes orb-ripple {
+  0% {
+    transform: scale(1);
+    opacity: 0.8;
+  }
+  100% {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orb--listening,
+  .orb--recording,
+  .orb--thinking .orb-ring,
+  .orb--speaking .orb-ripple {
+    animation: none;
+  }
+}

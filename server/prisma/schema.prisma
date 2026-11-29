@@ -1,0 +1,165 @@
+// Prisma schema for VyaparVoice.
+// Money is stored in paise (integer): 40 rupees = 4000.
+// Stock and quantities are Decimal(12,3) so "1.5 kg" works.
+// pgvector columns use Unsupported("vector(768)") (multilingual-e5-base has 768 dimensions).
+// The vector extension itself is enabled by prisma/migrations/0_init.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Language {
+  hi
+  ml
+  en
+}
+
+enum StockReason {
+  PURCHASE
+  SALE
+  ADJUSTMENT
+}
+
+enum ReminderStatus {
+  PENDING
+  DELIVERED
+  CANCELLED
+}
+
+enum VoiceSessionStatus {
+  ACTIVE
+  COMPLETED
+  ABORTED
+}
+
+enum SessionOutcome {
+  COMPLETED
+  ABORTED
+}
+
+model User {
+  id        String    @id @default(uuid())
+  phone     String    @unique
+  pinHash           String?
+  failedPinAttempts Int       @default(0)
+  lockedUntil       DateTime?
+  language          Language?
+  shopName          String?
+  createdAt         DateTime  @default(now())
+
+  products  Product[]
+  bills     Bill[]
+  movements StockMovement[]
+  reminders Reminder[]
+  sessions  SessionLog[]
+  voiceSessions VoiceSession[]
+  feedback      Feedback[]
+}
+
+// The open conversation for a shopkeeper. At most one ACTIVE row per user:
+// activeKey holds the userId while ACTIVE and is NULL otherwise, so the unique
+// index allows any number of finished sessions but only one open session.
+model VoiceSession {
+  id          String             @id @default(uuid())
+  userId      String
+  user        User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  activeKey   String?            @unique
+  status      VoiceSessionStatus @default(ACTIVE)
+  command     String
+  state       Json
+  turns       Json               @default("[]")
+  startedAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
+  endedAt     DateTime?
+}
+
+model Product {
+  id                String   @id @default(uuid())
+  userId            String
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name              String
+  aliases           String[] @default([])
+  unit              String
+  pricePaise        Int
+  costPaise         Int?
+  stock             Decimal  @default(0) @db.Decimal(12, 3)
+  lowStockThreshold Decimal  @default(3) @db.Decimal(12, 3)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  billItems BillItem[]
+  movements StockMovement[]
+
+  @@unique([userId, name])
+}
+
+model Bill {
+  id            String   @id @default(uuid())
+  userId        String
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  subtotalPaise Int
+  discountPaise Int      @default(0)
+  totalPaise    Int
+  createdAt     DateTime @default(now())
+
+  items BillItem[]
+}
+
+model BillItem {
+  id             String  @id @default(uuid())
+  billId         String
+  bill           Bill    @relation(fields: [billId], references: [id], onDelete: Cascade)
+  productId      String
+  product        Product @relation(fields: [productId], references: [id])
+  quantity       Decimal @db.Decimal(12, 3)
+  unitPricePaise Int
+  lineTotalPaise Int
+}
+
+model StockMovement {
+  id        String      @id @default(uuid())
+  userId    String
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  productId String
+  product   Product     @relation(fields: [productId], references: [id])
+  change    Decimal     @db.Decimal(12, 3)
+  reason    StockReason
+  billId    String?
+  createdAt DateTime    @default(now())
+}
+
+model Reminder {
+  id          String         @id @default(uuid())
+  userId      String
+  user        User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  text        String
+  dueAt       DateTime
+  status      ReminderStatus @default(PENDING)
+  deliveredAt DateTime?
+  createdAt   DateTime       @default(now())
+}
+
+model SessionLog {
+  id        String         @id @default(uuid())
+  userId    String
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  summary   String
+  outcome   SessionOutcome
+  embedding Unsupported("vector(768)")?
+  startedAt DateTime
+  endedAt   DateTime
+}
+
+// Feedback typed by a shopkeeper or their helper from the app. Free text, reviewed by the team.
+model Feedback {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  message   String
+  createdAt DateTime @default(now())
+}

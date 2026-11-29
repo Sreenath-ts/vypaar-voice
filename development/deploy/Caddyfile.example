@@ -1,0 +1,5 @@
+# Example reverse proxy for the pilot. Caddy gets the HTTPS certificate automatically.
+# Replace the domain with the one you own, point its DNS A record at the server, then run:  caddy run
+vyaparvoice.example.com {
+	reverse_proxy 127.0.0.1:4000
+}

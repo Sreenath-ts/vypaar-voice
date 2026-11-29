@@ -1,0 +1,38 @@
+# Production-style stack for the pilot: the app and its database on one host.
+# Set POSTGRES_PASSWORD and PUBLIC_URL in the environment (or an .env file next to this file).
+# Put HTTPS in front with a reverse proxy (see development/PHASE9.md). The app listens on 127.0.0.1 only.
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: vyapar
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      POSTGRES_DB: vyaparvoice
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vyapar -d vyaparvoice"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  app:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://vyapar:${POSTGRES_PASSWORD}@db:5432/vyaparvoice?schema=public
+      CLIENT_ORIGIN: ${PUBLIC_URL:-http://localhost:4000}
+    ports:
+      - "127.0.0.1:4000:4000"
+    volumes:
+      - modelcache:/app/server/.model-cache
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  modelcache:

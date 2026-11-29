@@ -1,0 +1,22 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: vyaparvoice-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: vyapar
+      POSTGRES_PASSWORD: vyapar_dev
+      POSTGRES_DB: vyaparvoice
+    ports:
+      # Host port 5433 avoids a local Windows PostgreSQL service on 5432.
+      - "5433:5432"
+    volumes:
+      - vyaparvoice-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vyapar -d vyaparvoice"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  vyaparvoice-pgdata:
