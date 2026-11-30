@@ -70,7 +70,14 @@ export const api = {
 };
 
 export type Card = { title: string; lines: string[] };
-export type TurnReply = { reply: string; sessionOpen: boolean; command?: string; sessionId?: string; card?: Card };
+export type TurnReply = {
+  reply: string;
+  sessionOpen: boolean;
+  command?: string;
+  sessionId?: string;
+  card?: Card;
+  guesses?: { label: string; text: string }[];
+};
 export type DueReminder = { id: string; text: string; dueAt: string };
 
 export const reminders = {

@@ -1,12 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../api";
+import { ConfirmRule, GuideContent } from "../ui/Guide";
 
 type Props = { onDone: () => void };
 
 /** Plays base64 WAV audio and resolves when it has finished (or failed to start). */
-function playBase64(audioBase64: string, mimeType: string): Promise<void> {
+function playBase64(audioBase64: string, mimeType: string, holder: { audio?: HTMLAudioElement }): Promise<void> {
   return new Promise((resolve) => {
     const audio = new Audio(`data:${mimeType};base64,${audioBase64}`);
+    holder.audio = audio; // so a cleanup can stop it
     audio.onended = () => resolve();
     audio.onerror = () => resolve();
     audio.play().catch(() => resolve());
@@ -23,33 +25,35 @@ export default function Setup({ onDone }: Props) {
   const [current, setCurrent] = useState(-1);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [finished, setFinished] = useState(false);
-  const cancelled = useRef(false);
 
   useEffect(() => {
-    cancelled.current = false;
+    // Each run of the effect has its own flag. React runs effects twice in development, and a shared flag
+    // let the first run keep speaking alongside the second (the "two voices" bug).
+    const run: { live: boolean; audio?: HTMLAudioElement } = { live: true };
     (async () => {
       const { language: lang, phrases: list } = await api.setupPhrases();
-      if (cancelled.current) return;
+      if (!run.live) return;
       setLanguage(lang);
       setPhrases(list);
       for (let i = 0; i < list.length; i++) {
-        if (cancelled.current) return;
+        if (!run.live) return;
         setCurrent(i);
         try {
           const { audioBase64, mimeType } = await api.speak(list[i]!, lang);
-          await playBase64(audioBase64, mimeType);
+          await playBase64(audioBase64, mimeType, run);
         } catch {
           setVoiceError("Voice is not available right now. Read the phrases below.");
           break;
         }
       }
-      if (!cancelled.current) {
+      if (run.live) {
         setCurrent(-1);
         setFinished(true);
       }
     })().catch(() => setVoiceError("Could not load the setup phrases."));
     return () => {
-      cancelled.current = true;
+      run.live = false;
+      run.audio?.pause();
     };
   }, []);
 
@@ -74,6 +78,15 @@ export default function Setup({ onDone }: Props) {
         ))}
       </ol>
       {voiceError && <p role="status" className="text-center text-sm text-[var(--neon-magenta)]">{voiceError}</p>}
+      {language && <ConfirmRule language={language} />}
+      {language && (
+        <details className="neon-card p-3 text-left">
+          <summary className="cursor-pointer text-sm text-[var(--neon-cyan)]">Examples of what to say</summary>
+          <div className="mt-3">
+            <GuideContent language={language} />
+          </div>
+        </details>
+      )}
       <button
         type="button"
         onClick={onDone}

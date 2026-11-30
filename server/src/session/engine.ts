@@ -1,8 +1,7 @@
 import { prisma } from "../db.js";
 import { retrieveMemory, saveSessionLog } from "../memory/memory.js";
-import { chatCompletion } from "../voice/chat.js";
 import { LANGUAGE_LIST, type Lang } from "../voice/phrases.js";
-import { ABORT_WORDS, COMPLETE_WORDS, YES_WORDS, containsWord, detectStartCommand, matchStartFuzzy, remainderAfterStart, type StartCommand } from "./commands.js";
+import { ABORT_WORDS, COMPLETE_WORDS, HELP_WORDS, YES_WORDS, commandCards, containsWord, detectStartCommand, matchStartFuzzy, remainderAfterStart, type StartCommand } from "./commands.js";
 import { FLOWS, type Card, type FlowState } from "./flows.js";
 import { msg } from "./messages.js";
 
@@ -19,6 +18,8 @@ export type TurnResult = {
   command?: StartCommand;
   sessionId?: string;
   card?: Card;
+  /** Tap-to-send choices, offered when Helper did not understand. */
+  guesses?: { label: string; text: string }[];
 };
 
 type Turn = { role: "user" | "helper"; text: string; at: string };
@@ -72,27 +73,13 @@ function record(session: ActiveSession, role: Turn["role"], text: string) {
   session.turns.push({ role, text, at: new Date().toISOString() });
 }
 
-/** A short summary of the session for memory. Falls back to the shopkeeper's words if the model fails. */
-async function summarise(session: ActiveSession, outcome: "COMPLETED" | "ABORTED"): Promise<string> {
-  const transcript = session.turns.map((t) => `${t.role}: ${t.text}`).join("\n").slice(0, 3000);
-  const fallback = `${session.command} (${outcome}): ${session.turns.filter((t) => t.role === "user").map((t) => t.text).join("; ")}`.slice(0, 400);
-  try {
-    const text = await chatCompletion(
-      [
-        {
-          role: "system",
-          content:
-            "Summarise this shop conversation in one or two English sentences. Name the products, quantities and amounts. Plain text only.",
-        },
-        { role: "user", content: `Command: ${session.command}. Outcome: ${outcome}.\n${transcript}` },
-      ],
-      40_000, // sarvam-105b reasons first; 15 s was too short and silently fell back
-    );
-    return text.trim() || fallback;
-  } catch (err) {
-    console.error("Session summary failed, using fallback:", err);
-    return fallback;
-  }
+/**
+ * The session's memory line, written from the saved data (what was added, billed, updated, reminded).
+ * It is never a model's guess, so a memory cannot say "no products" when products were saved.
+ */
+function summarise(session: ActiveSession, outcome: "COMPLETED" | "ABORTED"): string {
+  const line = FLOWS[session.command].memoryLine(session.state, outcome);
+  return (line ?? `${session.command} ${outcome === "COMPLETED" ? "completed" : "cancelled"}`).slice(0, 500);
 }
 
 // Memory writes run in the background so the shopkeeper's reply is not held up by the summary model
@@ -106,12 +93,19 @@ export async function flushMemory(): Promise<void> {
 
 /** Closes the session at once; the summary and embedding are written to memory in the background. */
 async function endSession(session: ActiveSession, outcome: "COMPLETED" | "ABORTED") {
+  // Keep the final transcript and state: the last shopkeeper words and Helper's reply are written here.
   await prisma.voiceSession.update({
     where: { id: session.id },
-    data: { status: outcome, activeKey: null, endedAt: new Date() },
+    data: {
+      status: outcome,
+      activeKey: null,
+      endedAt: new Date(),
+      state: session.state as object,
+      turns: session.turns as unknown as object[],
+    },
   });
   const write = (async () => {
-    const summary = await summarise(session, outcome);
+    const summary = summarise(session, outcome);
     await saveSessionLog({
       userId: session.userId,
       summary,
@@ -142,8 +136,9 @@ async function completeSession(session: ActiveSession, lang: Lang): Promise<Turn
     await saveProgress(session);
     return { reply: readBack, sessionOpen: true, sessionId: session.id };
   }
+  let result: "saved" | "nothing";
   try {
-    await flow.commit({ userId: session.userId, state: session.state });
+    result = await flow.commit({ userId: session.userId, state: session.state });
   } catch (err) {
     console.error("Commit failed:", err);
     const reply = msg("notSaved", lang);
@@ -151,7 +146,15 @@ async function completeSession(session: ActiveSession, lang: Lang): Promise<Turn
     await saveProgress(session);
     return { reply, sessionOpen: true, sessionId: session.id };
   }
-  const reply = msg("completed", lang);
+  // Nothing was entered, so nothing was saved: say so, and never say "Saved" for it.
+  if (result === "nothing" && !flow.readOnly) {
+    const reply = msg("nothingToSave", lang);
+    record(session, "helper", reply);
+    await endSession(session, "ABORTED");
+    return { reply, sessionOpen: false, sessionId: session.id };
+  }
+  // A read-only check saved nothing, so it closes with a neutral word, never "Saved".
+  const reply = msg(flow.readOnly ? "closed" : "completed", lang);
   record(session, "helper", reply);
   await endSession(session, "COMPLETED");
   return { reply, sessionOpen: false, sessionId: session.id };
@@ -170,13 +173,23 @@ async function abortSession(session: ActiveSession, lang: Lang): Promise<TurnRes
 export async function handleTurn(userId: string, text: string, requested?: Lang): Promise<TurnResult> {
   const lang = await userLanguage(userId, requested);
   const trimmed = text.trim();
-  if (!trimmed) return { reply: msg("unknown", lang), sessionOpen: false };
+  if (!trimmed) return { reply: msg("unknown", lang), sessionOpen: false, guesses: commandCards(lang) };
+  // "help" explains the commands; it never opens or closes a session.
+  if (containsWord(trimmed, HELP_WORDS)) {
+    const open = await loadActive(userId);
+    return { reply: msg("help", lang), sessionOpen: open !== null, command: open?.command, sessionId: open?.id };
+  }
 
   const session = await loadActive(userId);
 
   if (!session) {
     const match = await detectStartCommand(trimmed);
-    if (!match) return { reply: msg("unknown", lang), sessionOpen: false };
+    if (!match) {
+      // "cancel" with nothing open is not a command: stay quiet and drop any cards.
+      if (containsWord(trimmed, ABORT_WORDS)) return { reply: "", sessionOpen: false, guesses: [] };
+      // Otherwise say so and show every command as a tap card.
+      return { reply: msg("unknown", lang), sessionOpen: false, guesses: commandCards(lang) };
+    }
     const memory = await memoryFor(userId, trimmed);
     try {
       const row = await prisma.voiceSession.create({
@@ -203,12 +216,14 @@ export async function handleTurn(userId: string, text: string, requested?: Lang)
       const out = await FLOWS[match.command].start({
         userId,
         lang,
-        text: remainderAfterStart(trimmed),
+        // The stock check needs the whole sentence ("what is running low", "price of oil"), not only what follows.
+        text: match.command === "INVENTORY" ? trimmed : remainderAfterStart(trimmed),
         state: fresh.state,
         memory,
       });
       fresh.state = out.state;
       if (out.askingConfirm) fresh.state.awaitingConfirm = true;
+      if (FLOWS[match.command].readOnly) fresh.state.lastReply = out.reply;
       record(fresh, "helper", out.reply);
       await saveProgress(fresh);
       return { reply: out.reply, sessionOpen: true, command: match.command, sessionId: fresh.id, card: out.card };
@@ -234,14 +249,23 @@ export async function handleTurn(userId: string, text: string, requested?: Lang)
   // A flow's own confirm word ("add" for new products) counts only after its read-back.
   const flowConfirm =
     session.state.awaitingConfirm === true && containsWord(trimmed, FLOWS[session.command].confirmWords) !== null;
-  if (isComplete || ((isYes || flowConfirm) && awaitingAnswer)) {
+  // A read-only check (stock, sales) has nothing to confirm, so "ok" after its answer simply closes it.
+  const closesCheck = isYes && FLOWS[session.command].readOnly;
+  if (isComplete || closesCheck || ((isYes || flowConfirm) && awaitingAnswer)) {
     session.state.awaitingDone = false;
     return completeSession(session, sessionLang);
   }
 
   // A second start command mid-session: finish the open one first. Fuzzy match only, so an item
   // name like "sugar 1 kg" can never be mistaken for a new command.
-  if (matchStartFuzzy(trimmed)) {
+  const startedNow = matchStartFuzzy(trimmed);
+  // A read-only check (stock, sales) holds no data: another command replaces it. A question of the same
+  // kind ("price of oil" inside a stock check) is the check's own next question.
+  if (startedNow && FLOWS[session.command].readOnly && startedNow.command !== session.command) {
+    await endSession(session, "COMPLETED");
+    return handleTurn(userId, text, requested);
+  }
+  if (startedNow && !FLOWS[session.command].readOnly) {
     const reply = msg("finishFirst", sessionLang);
     record(session, "helper", reply);
     await saveProgress(session);
@@ -262,6 +286,8 @@ export async function handleTurn(userId: string, text: string, requested?: Lang)
   });
   session.state = out.state;
   if (out.askingConfirm) session.state.awaitingConfirm = true;
+  // A read-only check remembers its last answer, so "which one is it?" can be answered again.
+  if (FLOWS[session.command].readOnly) session.state.lastReply = out.reply;
   record(session, "helper", out.reply);
   await saveProgress(session);
   return { reply: out.reply, sessionOpen: true, command: session.command, sessionId: session.id, card: out.card };

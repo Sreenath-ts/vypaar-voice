@@ -1,4 +1,5 @@
 import type { Lang } from "../voice/phrases.js";
+import { formatQuantity, type BaseUnit } from "../data/units.js";
 
 // Helper's wording for the command flows. Hindi and Malayalam lines are first drafts and need a
 // native-speaker review before the pilot (see development/PHASE5.md). Numbers are always digits.
@@ -10,12 +11,39 @@ export function rupees(paise: number): string {
 
 const pick = <T>(lang: Lang, v: { en: T; hi: T; ml: T }): T => v[lang];
 
+// Unit names as spoken in each language. Malayalam and Hindi speech must not switch to English words.
+const UNIT_WORDS: Record<BaseUnit, { en: string; hi: string; ml: string }> = {
+  kg: { en: "kg", hi: "kilo", ml: "കിലോ" },
+  litre: { en: "litre", hi: "litre", ml: "ലിറ്റർ" },
+  piece: { en: "piece", hi: "piece", ml: "പീസ്" },
+  packet: { en: "packet", hi: "packet", ml: "പാക്കറ്റ്" },
+  box: { en: "box", hi: "box", ml: "ബോക്സ്" },
+};
+
+/** "3 pieces" in English, "3 പീസ്" in Malayalam. The number is always digits. */
+export function quantityText(value: number, unit: BaseUnit, lang: Lang): string {
+  if (lang === "en") return formatQuantity(value, unit);
+  const n = Number.isInteger(value) ? String(value) : String(Math.round(value * 1000) / 1000);
+  return `${n} ${UNIT_WORDS[unit][lang]}`;
+}
+
+/** The unit's name alone, for "per kg" style lines. */
+export function unitWord(unit: BaseUnit, lang: Lang): string {
+  return UNIT_WORDS[unit][lang];
+}
+
 export const say = {
   addReadBack: (list: string, lang: Lang) =>
     pick(lang, {
-      en: `${list}. Add or cancel?`,
-      hi: `${list}. Add karein ya cancel?`,
-      ml: `${list}. Add cheyyano allenkil venda?`,
+      en: `${list}. Say OK to add, or cancel.`,
+      hi: `${list}. OK bolein add karne ke liye, ya cancel.`,
+      ml: `${list}. OK parayu add cheyyan, allenkil cancel.`,
+    }),
+  addWhichProduct: (lang: Lang) =>
+    pick(lang, {
+      en: "Which product? Say its name, how much, and the price.",
+      hi: "Kaunsa product? Naam, matra aur daam batayein.",
+      ml: "Ethu product? Peru, alavu, vila parayu.",
     }),
   addAskPrice: (name: string, lang: Lang) =>
     pick(lang, { en: `${name} price?`, hi: `${name} ka daam?`, ml: `${name} vila ethra?` }),
@@ -57,9 +85,9 @@ export const say = {
     }),
   billConfirm: (total: string, discount: string, lang: Lang) =>
     pick(lang, {
-      en: `Bill ${total}, discount ${discount}. Confirm?`,
-      hi: `Bill ${total}, discount ${discount}. Confirm karein?`,
-      ml: `Bill ${total}, discount ${discount}. Confirm cheyyano?`,
+      en: `Bill ${total} rupees, discount ${discount}. Say OK to save, or cancel.`,
+      hi: `Bill ${total} rupaye, discount ${discount}. OK bolein save karne ke liye, ya cancel.`,
+      ml: `Bill ${total} rupa, discount ${discount}. OK parayu save cheyyan, allenkil cancel.`,
     }),
   lowStock: (left: string, name: string, lang: Lang) =>
     pick(lang, {
@@ -74,16 +102,16 @@ export const say = {
       ml: `${name} ${left} matrame bakki. ${qty} bill cheyyaan pattilla.`,
     }),
   updateReadBack: (text: string, lang: Lang) =>
-    pick(lang, { en: `${text}. Save?`, hi: `${text}. Save karein?`, ml: `${text}. Save cheyyano?` }),
+    pick(lang, { en: `${text}. Say OK to save, or cancel.`, hi: `${text}. OK bolein save karne ke liye, ya cancel.`, ml: `${text}. OK parayu save cheyyan, allenkil cancel.` }),
   reminderAskTime: (lang: Lang) =>
     pick(lang, { en: "Which day and time?", hi: "Kaun se din aur samay par?", ml: "Ethu divasam, ethra manikku?" }),
   reminderAskTask: (lang: Lang) =>
     pick(lang, { en: "Remind you of what?", hi: "Kis cheez ke liye yaad dilaun?", ml: "Enthinu ormippikkanam?" }),
   reminderReadBack: (when: string, task: string, lang: Lang) =>
     pick(lang, {
-      en: `${when}, ${task}. Save?`,
-      hi: `${when}, ${task}. Save karein?`,
-      ml: `${when}, ${task}. Save cheyyano?`,
+      en: `${when}, ${task}. Say OK to save, or cancel.`,
+      hi: `${when}, ${task}. OK bolein save karne ke liye, ya cancel.`,
+      ml: `${when}, ${task}. OK parayu save cheyyan, allenkil cancel.`,
     }),
   reminderSpoken: (task: string, lang: Lang) =>
     pick(lang, { en: `Reminder: ${task}.`, hi: `Yaad dilana: ${task}.`, ml: `Ormippikkal: ${task}.` }),
@@ -106,6 +134,110 @@ export const say = {
       en: `${name} made the most profit: ${amount} rupees.`,
       hi: `Sabse zyada munafa ${name} se: ${amount} rupaye.`,
       ml: `Ettavum laabham ${name} : ${amount} rupa.`,
+    }),
+  addQuantity: (name: string, lang: Lang) =>
+    pick(lang, { en: `How much ${name} is in stock?`, hi: `${name} stock mein kitna hai?`, ml: `${name} stock ethra?` }),
+  badPrice: (reason: string, name: string, lang: Lang) =>
+    pick(lang, { en: `${reason} What is the price of ${name}?`, hi: `${reason} ${name} ka daam kya hai?`, ml: `${reason} ${name} vila ethra?` }),
+  askUnit: (name: string, lang: Lang) =>
+    pick(lang, {
+      en: `${name}: in kg, litre, piece, packet or box?`,
+      hi: `${name}: kg, litre, piece, packet ya box mein?`,
+      ml: `${name}: kg, litre, piece, packet allenkil box-il?`,
+    }),
+  unitMismatch: (name: string, unit: string, lang: Lang) =>
+    pick(lang, {
+      en: `${name} is kept in ${unit}. Please say the amount in ${unit}.`,
+      hi: `${name} ${unit} mein rakha hai. Matra ${unit} mein batayiye.`,
+      ml: `${name} ${unit}-il aanu. Ennam ${unit}-il parayu.`,
+    }),
+  askStockUnit: (name: string, unit: string, lang: Lang) =>
+    pick(lang, {
+      en: `How much ${name} stock? Say the amount with its unit, in ${unit}.`,
+      hi: `${name} ka stock kitna? Matra ${unit} mein batayiye.`,
+      ml: `${name} stock ethra? ${unit}-il parayu.`,
+    }),
+  sameAsLast: (count: number, lang: Lang) =>
+    pick(lang, {
+      en: `Taking the ${count} items from your last bill.`,
+      hi: `Pichle bill ke ${count} saamaan le rahe hain.`,
+      ml: `Kazhinja bill-ile ${count} saadhanangal edukkunnu.`,
+    }),
+  noLastBill: (lang: Lang) =>
+    pick(lang, { en: "There is no earlier bill to copy.", hi: "Nakal karne ke liye pichla bill nahin hai.", ml: "Pakarkkaan munpulla bill illa." }),
+  overTotalRequired: (lang: Lang) =>
+    pick(lang, { en: "Say the total in rupees.", hi: "Kul rupaye mein batayiye.", ml: "Mothham rupayil parayu." }),
+  invLowTitle: (lang: Lang) => pick(lang, { en: "Low stock", hi: "Kam stock", ml: "Kuranja stock" }),
+  invTodayTitle: (lang: Lang) => pick(lang, { en: "Added today", hi: "Aaj jode gaye", ml: "Innu cherthathu" }),
+  invAllTitle: (lang: Lang) => pick(lang, { en: "In stock", hi: "Stock mein", ml: "Stock-il" }),
+  invLowReply: (count: number, lang: Lang) =>
+    pick(lang, {
+      en: count === 0 ? "Nothing is running low." : `${count} products are running low.`,
+      hi: count === 0 ? "Koi cheez kam nahin hai." : `${count} cheezein kam ho rahi hain.`,
+      ml: count === 0 ? "Onnum kuranjittilla." : `${count} saadhanangal kuranju varunnu.`,
+    }),
+  // The names are part of the answer: a count alone does not say which product it is.
+  invTodayReply: (count: number, names: string, lang: Lang) =>
+    pick(lang, {
+      en: count === 0 ? "No products were added today." : `${count} products were added today: ${names}.`,
+      hi: count === 0 ? "Aaj koi naya product nahin joda gaya." : `Aaj ${count} naye product jode gaye: ${names}.`,
+      ml: count === 0 ? "Innu puthiya product onnum cherthittilla." : `Innu ${count} puthiya product cherthu: ${names}.`,
+    }),
+  invAllReply: (count: number, lang: Lang) =>
+    pick(lang, {
+      en: count === 0 ? "There are no products yet." : `You have ${count} products.`,
+      hi: count === 0 ? "Abhi koi product nahin hai." : `Aapke paas ${count} product hain.`,
+      ml: count === 0 ? "Product onnum ippol illa." : `Ningalkku ${count} product undu.`,
+    }),
+  invNotFound: (name: string, lang: Lang) =>
+    pick(lang, { en: `${name} is not in your stock list.`, hi: `${name} stock list mein nahin hai.`, ml: `${name} stock list-il illa.` }),
+  invProductLine: (name: string, stock: string, price: string, lang: Lang) =>
+    pick(lang, {
+      en: `${name}: ${stock} in stock, Rs ${price}`,
+      hi: `${name}: ${stock} stock mein, ${price} rupaye`,
+      ml: `${name}: ${stock} stock-il, ${price} രൂപ`,
+    }),
+  invAsk: (lang: Lang) =>
+    pick(lang, {
+      en: "What would you like to check? The whole list, what is running low, what was added today, or a product's stock or price.",
+      hi: "Kya dekhna hai? Poori list, kya kam hai, aaj kya joda gaya, ya kisi product ka stock ya daam.",
+      ml: "Enthu ariyanam? Muzhuvan list, kuranjathu, innu cherthathu, allenkil oru product-inte stock allenkil vila.",
+    }),
+  invNames: (count: number, names: string, lang: Lang) =>
+    pick(lang, {
+      en: `${count} ${count === 1 ? "product" : "products"}: ${names}.`,
+      hi: `${count} product: ${names}.`,
+      ml: `${count} ${count === 1 ? "ulpannam" : "ulpannangal"}: ${names}.`,
+    }),
+  invNotUnderstood: (lang: Lang) =>
+    pick(lang, {
+      en: "I did not find that. Say a product name, the whole list, what is low, or what was added today.",
+      hi: "Yeh samajh nahin aaya. Product ka naam, poori list, kam kya hai, ya aaj kya joda, kahiye.",
+      ml: "Manassilayilla. Oru product-inte peru, muzhuvan list, kuranjathu, allenkil innu cherthathu parayu.",
+    }),
+  addCount: (count: number, lang: Lang) =>
+    pick(lang, {
+      en: `${count} ${count === 1 ? "product" : "products"}`,
+      hi: `${count} product`,
+      ml: `${count} ${count === 1 ? "ulpannam" : "ulpannangal"}`,
+    }),
+  addItemLine: (name: string, qty: string, price: string, lang: Lang) =>
+    pick(lang, {
+      en: `${name} ${qty} at ${price} rupees each`,
+      hi: `${name} ${qty}, ${price} rupaye prati`,
+      ml: `${name} ${qty}, ഒന്നിന് ${price} രൂപ`,
+    }),
+  invPriceReply: (name: string, price: string, stock: string, lang: Lang) =>
+    pick(lang, {
+      en: `${name} is Rs ${price}. Stock: ${stock}.`,
+      hi: `${name} ka daam ${price} rupaye hai. Stock ${stock} hai.`,
+      ml: `${name}, vila ${price} രൂപ. Stock ${stock}-il undu.`,
+    }),
+  invStockReply: (name: string, stock: string, lang: Lang) =>
+    pick(lang, {
+      en: `${name}: ${stock} in stock.`,
+      hi: `${name}: ${stock} stock mein hai.`,
+      ml: `${name}: ${stock} stock-il undu.`,
     }),
   profitNone: (lang: Lang) =>
     pick(lang, { en: "No sales to compare yet.", hi: "Tulna karne ke liye abhi bikri nahin.", ml: "Thulanam cheyyaan vilpana illa." }),

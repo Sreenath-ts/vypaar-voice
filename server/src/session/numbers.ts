@@ -13,6 +13,9 @@ const WORDS: Record<string, number> = {
   onnu: 1, randu: 2, moonu: 3, naalu: 4, anju: 5, aaru: 6, ezhu: 7, ettu: 8, onpathu: 9, ombathu: 9,
   pathu: 10, irupathu: 20, muppathu: 30, nalpathu: 40, naalpathu: 40, amban: 50, arubathu: 60, nooru: 100,
   saath: 60, // Hindi sixty
+  munnu: 3, // Malayalam three, as often spoken (moonnu)
+  // The recogniser often writes "munnu" as "mundu" (a garment word), so in a quantity it means three.
+  mundu: 3, "മുണ്ട്": 3,
   // Hindi (Devanagari)
   "एक": 1, "दो": 2, "तीन": 3, "चार": 4, "पांच": 5, "दस": 10, "बीस": 20, "चालीस": 40, "सौ": 100,
   // Malayalam (Malayalam script)

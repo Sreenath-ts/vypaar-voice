@@ -117,13 +117,15 @@ describe("session engine (database)", () => {
     const start = await handleTurn(userId, "Naya bill likho");
     expect(start.sessionOpen).toBe(true);
     const res = await handleTurn(userId, "done");
-    expect(res.reply).toBe("Done. Saved.");
+    // Nothing was entered in this bill, so nothing is saved, and Helper says so.
+    expect(res.reply).toBe("Nothing to save.");
     expect(res.sessionOpen).toBe(false);
     expect(await prisma.voiceSession.count({ where: { userId, status: "ACTIVE" } })).toBe(0);
   });
 
   it("asks 'Are we done?' after silence, and a second silence ends the session", async () => {
-    await handleTurn(userId, "Sales dikhao");
+    // An add session stays open until it is finished, so silence has something to ask about.
+    await handleTurn(userId, "Naya product jodo");
     const first = await handleSilence(userId);
     expect(first.reply).toBe("Are we done?");
     expect(first.sessionOpen).toBe(true);

@@ -15,5 +15,5 @@ export const RECORDING = {
   endSilenceMs: 1200, // silence after speech that ends an utterance
   maxMs: 8000, // hard cap on one utterance
   noSpeechMs: 5000, // false wake: no command within 5 s after "Yes?" returns to idle
-  listenWindowMs: 8000, // listen between session turns without the wake word
+  listenWindowMs: 30000, // after each command, listen this long for the next one without the wake word
 };

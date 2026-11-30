@@ -1,8 +1,9 @@
 import { config } from "../config.js";
 import { normalize, similarity } from "../data/matching.js";
 import { chatCompletion } from "../voice/chat.js";
+import type { Lang } from "../voice/phrases.js";
 
-export const START_COMMANDS = ["ADD_PRODUCT", "UPDATE_PRODUCT", "BILLING", "SALES_REPORT", "REMINDER"] as const;
+export const START_COMMANDS = ["ADD_PRODUCT", "UPDATE_PRODUCT", "BILLING", "SALES_REPORT", "REMINDER", "INVENTORY"] as const;
 export type StartCommand = (typeof START_COMMANDS)[number];
 
 /** Start phrases from the spec (English, Hindi transliteration, Malayalam transliteration). */
@@ -11,9 +12,18 @@ export type StartCommand = (typeof START_COMMANDS)[number];
 export const START_PHRASES: Record<StartCommand, string[]> = {
   ADD_PRODUCT: ["Let's add new product", "Naya product jodo", "Puthiya product cherkkam", "नया प्रोडक्ट जोड़ो", "പുതിയ പ്രോഡക്റ്റ് ചേർക്കൂ"],
   UPDATE_PRODUCT: ["Let's update a product", "Product update karo", "Product maattam", "प्रोडक्ट अपडेट करो", "പ്രോഡക്റ്റ് മാറ്റൂ"],
-  BILLING: ["New bill, take note", "Naya bill likho", "Puthiya bill edukku", "नया बिल लिखो", "പുതിയ ബിൽ എഴുതൂ"],
+  BILLING: [
+    "New bill, take note", "Naya bill likho", "Puthiya bill edukku", "नया बिल लिखो", "പുതിയ ബിൽ എഴുതൂ",
+    "പുതിയ ബിൽ എടുക്കൂ", "പുതിയ ബില്ല് എടുക്കൂ", "പുതിയ ബിൽ", "ബിൽ എടുക്കൂ", "puthiya bill",
+  ],
   SALES_REPORT: ["Let's check sales", "Sales dikhao", "Sales nokkam", "सेल्स दिखाओ", "സെയിൽസ് നോക്കൂ"],
   REMINDER: ["Remind me", "Yaad dilana", "Ormippikku", "याद दिलाना", "ഓർമ്മിപ്പിക്കൂ"],
+  INVENTORY: [
+    "Show stock", "What is in stock", "Stock dikhao", "Stock kitna hai", "Stock nokkam", "Stock enthokke", "स्टॉक दिखाओ", "സ്റ്റോക്ക് നോക്കൂ",
+    "What is running low", "Low stock", "Stock kam hai", "Kuranja stock", "कम स्टॉक",
+    "Products added today", "Aaj kya joda", "Innu enthu cherthu",
+    "Price of", "Daam kya hai", "Vila ethra",
+  ],
 };
 
 // The speech recogniser writes English and Hindi words in Malayalam or Devanagari script when a
@@ -22,8 +32,8 @@ export const START_PHRASES: Record<StartCommand, string[]> = {
 
 /** Words that save and close the current session (after a read-back). */
 export const COMPLETE_WORDS = [
-  "done", "dun", "save", "ho gaya", "sheri",
-  "ഡൺ", "ഡൻ", "സേവ്", "ശെരി", "ഷെരി", "ഷെരീ", "ഷെരീഫ്",
+  "done", "dun", "save", "ho gaya", "sheri", "kazhinju",
+  "ഡൺ", "ഡൻ", "സേവ്", "ശെരി", "ഷെരി", "ഷെരീ", "ഷെരീഫ്", "കഴിഞ്ഞു", "കഴിഞ്ഞ്", "തീർന്നു",
   "हो गया", "सेव",
 ];
 /** Words that cancel and close the current session without saving. */
@@ -32,7 +42,17 @@ export const ABORT_WORDS = [
   "കാൻസൽ", "ക്യാൻസൽ", "വേണ്ട", "रहने दो", "कैंसल",
 ];
 /** Short agreement, used for read-backs and "Are we done?". */
-export const YES_WORDS = ["yes", "haan", "ha", "ji", "aama", "athe", "യെസ്", "ഹാ", "ജി", "हाँ"];
+// "ok" is the confirmation word the app asks for. It counts only when Helper has just asked a question.
+export const YES_WORDS = ["ok", "okay", "yes", "haan", "ha", "ji", "aama", "athe", "യെസ്", "ഹാ", "ജി", "हाँ", "ഓക്കേ", "ഓക്കെ", "ഓകെ", "ഒകെ"];
+
+/** Asks for the list of commands and how to use them. */
+export const HELP_WORDS = ["help", "madad", "sahayam", "സഹായം", "मदद", "how to use"];
+
+/** Words that mean "replace the amount" (change sugar to 2 kilo), rather than add to it. */
+export const CHANGE_WORDS = ["change", "badlo", "maattu", "maattuka", "മാറ്റൂ", "बदलो", "badal"];
+
+/** Words that mean "the same as last time". */
+export const SAME_AS_LAST_WORDS = ["same as last", "same as before", "last time", "pichli bar", "pichle jaisa", "kazhinja thavana", "pazhaya pole", "പഴയ പോലെ", "കഴിഞ്ഞ തവണ", "पिछली बार"];
 
 export type StartMatch = { command: StartCommand; score: number; via: "exact" | "fuzzy" | "llm" };
 
@@ -117,6 +137,39 @@ export function bestStartGuesses(text: string, count: number): { label: string; 
     if (picked.length === count) break;
   }
   return picked;
+}
+
+/** The command cards shown when Helper does not understand: every command, in the shopkeeper's language. */
+const CARDS: Record<StartCommand, { label: Record<Lang, string>; say: Record<Lang, string> }> = {
+  ADD_PRODUCT: {
+    label: { en: "Add product", hi: "Naya product", ml: "പുതിയ പ്രോഡക്റ്റ്" },
+    say: { en: "Let's add new product", hi: "नया प्रोडक्ट जोड़ो", ml: "പുതിയ പ്രോഡക്റ്റ് ചേർക്കൂ" },
+  },
+  UPDATE_PRODUCT: {
+    label: { en: "Change product", hi: "Product badlo", ml: "പ്രോഡക്റ്റ് മാറ്റൂ" },
+    say: { en: "Let's update a product", hi: "प्रोडक्ट अपडेट करो", ml: "പ്രോഡക്റ്റ് മാറ്റൂ" },
+  },
+  BILLING: {
+    label: { en: "New bill", hi: "Naya bill", ml: "പുതിയ ബിൽ" },
+    say: { en: "New bill, take note", hi: "नया बिल लिखो", ml: "പുതിയ ബിൽ എടുക്കൂ" },
+  },
+  SALES_REPORT: {
+    label: { en: "Sales", hi: "Sales", ml: "സെയിൽസ്" },
+    say: { en: "Let's check sales", hi: "सेल्स दिखाओ", ml: "സെയിൽസ് നോക്കൂ" },
+  },
+  REMINDER: {
+    label: { en: "Reminder", hi: "Yaad dilana", ml: "ഓർമ്മിപ്പിക്കൂ" },
+    say: { en: "Remind me", hi: "याद दिलाना", ml: "ഓർമ്മിപ്പിക്കൂ" },
+  },
+  INVENTORY: {
+    label: { en: "Check stock", hi: "Stock dekhna", ml: "സ്റ്റോക്ക് നോക്കൂ" },
+    say: { en: "Show stock", hi: "स्टॉक दिखाओ", ml: "സ്റ്റോക്ക് നോക്കൂ" },
+  },
+};
+
+/** Every command as a tap card, in the language given. Always all six, so the shopkeeper can always pick one. */
+export function commandCards(lang: Lang): { label: string; text: string }[] {
+  return START_COMMANDS.map((c) => ({ label: CARDS[c].label[lang], text: CARDS[c].say[lang] }));
 }
 
 /** Fallback for start commands the fuzzy match misses. Returns null when the model says it is not a command. */

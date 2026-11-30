@@ -9,8 +9,11 @@ type Key =
   | "noted"
   | "askDone"
   | "completed"
+  | "closed"
   | "aborted"
-  | "notSaved";
+  | "notSaved"
+  | "nothingToSave"
+  | "help";
 
 const MESSAGES: Record<Key, Record<Lang, string>> = {
   finishFirst: {
@@ -19,9 +22,9 @@ const MESSAGES: Record<Key, Record<Lang, string>> = {
     ml: "Ithu aadyam theerkkatte?",
   },
   unknown: {
-    en: "Sorry, I did not get a command. Try: Let's add new product, or New bill, take note.",
-    hi: "Maaf kijiye, command samajh nahin aayi. Kahiye: Naya bill likho.",
-    ml: "Kshamikkanam, command manassilayilla. Puthiya bill edukku ennu parayu.",
+    en: "I did not get a command. Tap one below, or say help.",
+    hi: "Command samajh nahin aayi. Neeche se chuniye, ya help kahiye.",
+    ml: "Command manassilayilla. Thazhe onnu thodu, allenkil help parayu.",
   },
   started: {
     en: "Okay. Tell me the details.",
@@ -43,10 +46,26 @@ const MESSAGES: Record<Key, Record<Lang, string>> = {
     hi: "Ho gaya. Save ho gaya.",
     ml: "Sheri. Save cheythu.",
   },
+  // A stock or sales check closes without saving anything, so it must not say "saved".
+  closed: {
+    en: "Done.",
+    hi: "Theek hai.",
+    ml: "Sheri.",
+  },
   aborted: {
     en: "Cancelled.",
     hi: "Theek hai, rehne diya.",
     ml: "Venda, cancel cheythu.",
+  },
+  nothingToSave: {
+    en: "Nothing to save.",
+    hi: "Save karne ke liye kuch nahin.",
+    ml: "Save cheyyaan onnum illa.",
+  },
+  help: {
+    en: "Say: Show stock, New bill, Add product, Update product, Sales, or Remind me. Then say OK to save, or cancel to stop. Say Hey Jarvis first. Quantities: kg, litre, piece, packet, box. Prices in rupees.",
+    hi: "Kahiye: Stock dikhao, Naya bill, Naya product, Product update, Sales, ya Yaad dilana. Phir OK bolein save ke liye, ya cancel. Pehle Hey Jarvis kahiye. Matra: kg, litre, piece, packet, box. Daam rupaye mein.",
+    ml: "Parayu: Stock nokkam, Puthiya bill, Puthiya product, Product maattam, Sales, allenkil Ormippikku. Pinne OK parayu save cheyyan, allenkil cancel. Aadyam Hey Jarvis parayu. Alavu: kg, litre, piece, packet, box. Vila rupayil.",
   },
   notSaved: {
     en: "Sorry, not saved.",

@@ -15,7 +15,7 @@ Cyberpunk style: dark, neon cyan and magenta. Centre: an Alexa-like glowing orb 
 HOW A SESSION WORKS
 1. Wake: "Hey Jarvis". It chimes: "Yes?" While a session is open, the wake word is ignored.
 2. A start command opens a session. Only one runs at a time; another start command mid-session gets "Shall I finish this one first?"
-3. Inside a session the user talks over many turns; Helper listens 8 seconds between turns without the wake word.
+3. After each command, Helper listens 30 seconds for the next one without the wake word. Inside a session the user talks over many turns; silence in that 30-second window asks "Are we done?". Only after 30 seconds with nothing said does Helper wait for "Hey Jarvis" again.
 4. Every session ends with complete or abort, after a read-back.
 
 Start commands (fuzzy matched, language model fallback):

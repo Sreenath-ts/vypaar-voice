@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
+import { DEFAULT_LOW_STOCK, type BaseUnit } from "./units.js";
 
 export type NewProduct = {
   name: string;
@@ -23,6 +24,8 @@ export async function addProducts(userId: string, items: NewProduct[]) {
           pricePaise: item.pricePaise,
           costPaise: item.costPaise ?? null,
           stock: new Prisma.Decimal(item.stock ?? 0),
+          // Low-stock warning by unit: below 5 pieces, 2 kg, or 2 litres.
+          lowStockThreshold: new Prisma.Decimal(DEFAULT_LOW_STOCK[item.unit as BaseUnit] ?? 3),
           aliases: item.aliases ?? [],
         },
       });

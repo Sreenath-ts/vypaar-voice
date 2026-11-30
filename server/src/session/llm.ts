@@ -5,7 +5,7 @@ import { parseNumber } from "./numbers.js";
 // Model-backed helpers for the command flows. Each returns null or a safe default when the model
 // fails, so a flow can ask the shopkeeper again rather than invent data.
 
-export type UpdateFields = { name: string | null; pricePaise: number | null; stock: number | null };
+export type UpdateFields = { name: string | null; priceRupees: number | null; stock: number | null; stockUnit: string | null };
 export type ReminderFields = { task: string | null; dueAtIso: string | null };
 
 /** Items, quantities, units and prices in a shopkeeper's sentence (billing, add product). */
@@ -31,7 +31,7 @@ function parseJsonObject(reply: string): unknown {
 
 /** "Tomato price 35, stock 10 kilo": which product, the new price (rupees) and the new stock. */
 export async function extractUpdate(text: string): Promise<UpdateFields> {
-  const empty: UpdateFields = { name: null, pricePaise: null, stock: null };
+  const empty: UpdateFields = { name: null, priceRupees: null, stock: null, stockUnit: null };
   try {
     const reply = await chatCompletion([
       {
@@ -39,19 +39,22 @@ export async function extractUpdate(text: string): Promise<UpdateFields> {
         content:
           "From a shopkeeper's sentence (Hindi, Malayalam, English or a mix), return ONLY one JSON object: " +
           '{"name": product name in English or null, "price_rupees": new selling price per unit as a number or null, ' +
-          '"stock": new stock quantity as a number or null}. "price" means price; "stock" means stock quantity. ' +
+          '"stock": new stock quantity as a number or null, "stock_unit": the unit said with the stock (kg, g, litre, ml, piece, packet, box) or null}. ' +
+          '"price" means price in rupees; "stock" means stock quantity. ' +
           "Do not explain.",
       },
       { role: "user", content: text },
     ]);
-    const obj = parseJsonObject(reply) as { name?: unknown; price_rupees?: unknown; stock?: unknown } | null;
+    const obj = parseJsonObject(reply) as { name?: unknown; price_rupees?: unknown; stock?: unknown; stock_unit?: unknown } | null;
     if (!obj) return empty;
-    const price = typeof obj.price_rupees === "number" ? Math.round(obj.price_rupees * 100) : null;
+    // Price stays in rupees here; the flow validates it and converts it to paise.
+    const price = typeof obj.price_rupees === "number" ? obj.price_rupees : null;
     const stock = typeof obj.stock === "number" ? obj.stock : null;
     return {
       name: typeof obj.name === "string" && obj.name.trim() ? obj.name.trim() : null,
-      pricePaise: price,
+      priceRupees: price,
       stock,
+      stockUnit: typeof obj.stock_unit === "string" && obj.stock_unit.trim() ? obj.stock_unit.trim() : null,
     };
   } catch {
     return empty;
@@ -126,5 +129,43 @@ export async function resolveProduct(query: string, names: string[]): Promise<st
     return typeof obj?.product === "string" && names.includes(obj.product) ? obj.product : null;
   } catch {
     return null;
+  }
+}
+
+export const INVENTORY_INTENTS = ["whole_list", "names", "low_stock", "added_today", "product_stock", "product_price", "none"] as const;
+export type InventoryIntent = (typeof INVENTORY_INTENTS)[number];
+
+/**
+ * Reads a stock question in any words the shopkeeper uses. Used only when the word lists do not
+ * recognise the sentence. The product must be one of the shop's own names, so it cannot be invented.
+ * Returns "none" when unsure or when the model fails (the shopkeeper is then asked again).
+ */
+export async function inventoryIntent(query: string, names: string[]): Promise<{ intent: InventoryIntent; product: string | null }> {
+  if (names.length === 0) return { intent: "none", product: null };
+  try {
+    const reply = await chatCompletion(
+      [
+        {
+          role: "system",
+          content:
+            "A shopkeeper asks about the stock in their shop, in Hindi, Malayalam, English or a mix. " +
+            `The shop sells exactly these products: ${JSON.stringify(names)}. ` +
+            'Return ONLY one JSON object: {"intent": one of "whole_list" (all the stock), "names" (only the product names), ' +
+            '"low_stock" (what is running low), "added_today" (what was added today), "product_stock" (how much of one product), ' +
+            '"product_price" (the price of one product), "none" (not a stock question); "product": the exact name from the list ' +
+            "that the question is about, or null}. Never return a product name that is not in the list.",
+        },
+        { role: "user", content: query },
+      ],
+      8_000,
+    );
+    const obj = parseJsonObject(reply) as { intent?: unknown; product?: unknown } | null;
+    const intent = (INVENTORY_INTENTS as readonly string[]).includes(String(obj?.intent))
+      ? (obj?.intent as InventoryIntent)
+      : "none";
+    const product = typeof obj?.product === "string" && names.includes(obj.product) ? obj.product : null;
+    return { intent, product };
+  } catch {
+    return { intent: "none", product: null };
   }
 }

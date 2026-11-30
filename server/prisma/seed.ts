@@ -1,5 +1,6 @@
 import { PrismaClient, Prisma } from "@prisma/client";
 import { SEED_PRODUCTS } from "./seed-data.js";
+import { DEFAULT_LOW_STOCK, type BaseUnit } from "../src/data/units.js";
 
 // Idempotent: running it again updates the demo shop instead of duplicating products.
 const prisma = new PrismaClient();
@@ -22,6 +23,7 @@ async function main() {
         unit: p.unit,
         pricePaise: p.pricePaise,
         stock: new Prisma.Decimal(p.stock),
+        lowStockThreshold: new Prisma.Decimal(DEFAULT_LOW_STOCK[p.unit as BaseUnit] ?? 3),
         aliases: p.aliases,
       },
     });

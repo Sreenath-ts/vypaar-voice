@@ -21,6 +21,18 @@ vi.mock("./llm.js", async (importOriginal) => ({
         ],
       };
     }
+    if (text.startsWith("biscuit 3 , 50")) {
+      return { intent: "ADD_PRODUCT", items: [{ name: "Biscuit", quantity: 3, unit: null, price: 50 }] };
+    }
+    if (text.startsWith("biscuit price is 50")) {
+      return { intent: "ADD_PRODUCT", items: [{ name: "Biscuit", quantity: null, unit: null, price: 50 }] };
+    }
+    if (text.startsWith("biscuit 3 piece, 50")) {
+      return { intent: "ADD_PRODUCT", items: [{ name: "Biscuit", quantity: 3, unit: "piece", price: 50 }] };
+    }
+    if (text.startsWith("biscuit 3, 40")) {
+      return { intent: "ADD_PRODUCT", items: [{ name: "Biscuit", quantity: 3, unit: null, price: 40 }] };
+    }
     if (text.startsWith("Onion 2 kg")) {
       return { intent: "ADD_PRODUCT", items: [{ name: "Onion", quantity: 2, unit: "kg", price: null }] };
     }
@@ -41,8 +53,8 @@ vi.mock("./llm.js", async (importOriginal) => ({
     return null;
   }),
   extractUpdate: vi.fn(async (text: string) => {
-    if (text.includes("Tomato price 35")) return { name: "Tomato", pricePaise: 3500, stock: 10 };
-    return { name: null, pricePaise: null, stock: null };
+    if (text.includes("Tomato price 35")) return { name: "Tomato", priceRupees: 35, stock: 10, stockUnit: "kg" };
+    return { name: null, priceRupees: null, stock: null, stockUnit: null };
   }),
   parseReminder: vi.fn(async (text: string) => {
     const tomorrow = text.includes("tomorrow")
@@ -66,7 +78,7 @@ const PHONE_NEW = "9111000020"; // empty shop: add product
 const PHONE_SHOP = "9111000021"; // stocked shop: update, billing, sales, reminder
 
 async function cleanup() {
-  const users = await prisma.user.findMany({ where: { phone: { in: [PHONE_NEW, PHONE_SHOP] } }, select: { id: true } });
+  const users = await prisma.user.findMany({ where: { phone: { in: [PHONE_NEW, PHONE_SHOP, "9111000022"] } }, select: { id: true } });
   const ids = users.map((u) => u.id);
   // Bills, bill items and stock movements reference products, so they go first.
   await prisma.bill.deleteMany({ where: { userId: { in: ids } } });
@@ -115,7 +127,7 @@ describe("1. add product", () => {
     const readBack = await handleTurn(newUser, "Nalpathu");
     expect(readBack.reply).toContain("3 products:");
     expect(readBack.reply).toContain("Dairy Milk 10 pieces at 20");
-    expect(readBack.reply).toContain("Add or cancel?");
+    expect(readBack.reply).toContain("Say OK to add, or cancel.");
 
     const saved = await handleTurn(newUser, "Add");
     expect(saved.reply).toBe("Done. Saved.");
@@ -150,7 +162,7 @@ describe("2. update product", () => {
   it("reads back the price and stock change and saves on done", async () => {
     await handleTurn(shop, "Let's update a product");
     const readBack = await handleTurn(shop, "Tomato price 35, stock 10 kilo.");
-    expect(readBack.reply).toBe("Tomato: price 40 to 35, stock 15 to 10 kg. Save?");
+    expect(readBack.reply).toBe("Tomato: price 40 to 35 rupees, stock 15 kg to 10 kg. Say OK to save, or cancel.");
 
     const saved = await handleTurn(shop, "done");
     expect(saved.reply).toBe("Done. Saved.");
@@ -167,7 +179,7 @@ describe("3. billing", () => {
 
     // Dairy Milk has 2 left, so the bill asks to continue before it adds the line.
     const items = await handleTurn(shop, "Sugar 1 kg, biscuit 3 packet, Milma 2 packet, Dairy Milk 2 piece.");
-    expect(items.reply).toBe("Only 0 left of Dairy Milk. Continue?");
+    expect(items.reply).toBe("Only 0 pieces left of Dairy Milk. Continue?");
 
     const total = await handleTurn(shop, "yes");
     expect(total.reply).toBe("Total 166 rupees.");
@@ -176,7 +188,7 @@ describe("3. billing", () => {
     expect(question.reply).toBe("30 rupees.");
 
     const override = await handleTurn(shop, "Make it 160.");
-    expect(override.reply).toBe("Bill 160, discount 6. Confirm?");
+    expect(override.reply).toBe("Bill 160 rupees, discount 6. Say OK to save, or cancel.");
 
     const saved = await handleTurn(shop, "done");
     expect(saved.reply).toBe("Done. Saved.");
@@ -190,20 +202,60 @@ describe("3. billing", () => {
   });
 });
 
-describe("4. sales report", () => {
-  it("answers today's sales with a card, then the most profitable item, read-only", async () => {
-    const start = await handleTurn(shop, "Let's check sales");
-    expect(start.reply).toBe("Okay. Tell me the details.");
+describe("1b. add product: every detail in every reply", () => {
+  const PHONE_ADD = "9111000022";
+  let addUser = "";
 
-    const today = await handleTurn(shop, "Today's sale");
+  beforeAll(async () => {
+    await prisma.user.deleteMany({ where: { phone: PHONE_ADD } });
+    addUser = (await prisma.user.create({ data: { phone: PHONE_ADD, language: "en" } })).id;
+  });
+
+  it("example 1: details in the first sentence, unit asked, and the answer 'piece' finishes it", async () => {
+    await handleTurn(addUser, "Let's add new product");
+    const gap = await handleTurn(addUser, "biscuit 3 , 50 rs each");
+    expect(gap.reply).toContain("Biscuit: in kg, litre, piece, packet or box?");
+    const readBack = await handleTurn(addUser, "piece");
+    expect(readBack.reply).toContain("Biscuit 3 pieces at 50 rupees each");
+  });
+
+  it("example 2: everything in the first sentence reads back at once", async () => {
+    await handleTurn(addUser, "cancel");
+    await handleTurn(addUser, "Let's add new product");
+    const readBack = await handleTurn(addUser, "biscuit 3 piece, 50 rs each");
+    expect(readBack.reply).toContain("Biscuit 3 pieces at 50 rupees each");
+  });
+
+  it("example 3: price first, then '3 piece' gives the quantity and the unit together", async () => {
+    await handleTurn(addUser, "cancel");
+    await handleTurn(addUser, "Let's add new product");
+    const gap = await handleTurn(addUser, "biscuit price is 50");
+    expect(gap.reply).toContain("Biscuit: in kg, litre, piece, packet or box?");
+    const readBack = await handleTurn(addUser, "3 piece");
+    expect(readBack.reply).toContain("Biscuit 3 pieces at 50 rupees each");
+  });
+
+  it("'for one' sets the price per piece and never asks 'how many' for it", async () => {
+    await handleTurn(addUser, "cancel");
+    await handleTurn(addUser, "Let's add new product");
+    await handleTurn(addUser, "biscuit 3, 40 RS for one");
+    const readBack = await handleTurn(addUser, "piece, 3 piece");
+    expect(readBack.reply).toContain("Biscuit 3 pieces at 40 rupees each");
+  });
+});
+
+describe("4. sales report", () => {
+  it("answers today's sales at once with a card, and the check stays open for the next question", async () => {
+    const today = await handleTurn(shop, "Let's check sales");
     expect(today.reply).toContain("160 rupees");
     expect(today.card?.lines.length).toBeGreaterThan(0);
+    expect(today.sessionOpen).toBe(true);
+  });
 
-    const profit = await handleTurn(shop, "Most profitable item");
+  it("answers the most profitable item in one sentence", async () => {
+    const profit = await handleTurn(shop, "Let's check sales, most profit");
     expect(profit.reply).toContain("Milma Milk");
-
-    const done = await handleTurn(shop, "done");
-    expect(done.sessionOpen).toBe(false);
+    expect(profit.sessionOpen).toBe(true);
   });
 });
 
@@ -213,7 +265,7 @@ describe("5. reminder", () => {
     expect(start.reply).toBe("Which day and time?");
 
     const readBack = await handleTurn(shop, "tomorrow 10 am");
-    expect(readBack.reply).toContain("10 AM, add oil stock. Save?");
+    expect(readBack.reply).toContain("10 AM, add oil stock. Say OK to save, or cancel.");
 
     const saved = await handleTurn(shop, "done");
     expect(saved.reply).toBe("Done. Saved.");

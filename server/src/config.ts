@@ -57,7 +57,7 @@ export const config = {
     memoryTopK: 5, // similar past sessions retrieved before each reply
   },
   session: {
-    listenWindowMs: 8_000, // already in timing; kept here for the session engine
+    listenWindowMs: 30_000, // already in timing; kept here for the session engine
     startFuzzyMin: 0.8, // similarity for a start command without an exact phrase match
     llmStartFallback: true,
   },
@@ -68,7 +68,7 @@ export const config = {
     productCandidate: 0.6, // similarity needed to offer a product as a candidate
   },
   timing: {
-    listenWindowMs: 8_000, // listen between turns without the wake word
+    listenWindowMs: 30_000, // after each command, listen this long for the next one without the wake word
     falseWakeMs: 5_000, // no command after wake -> back to idle
     doneCheckMs: 6_000, // silence in a sales report -> "Are we done?"
   },

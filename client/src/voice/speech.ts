@@ -40,6 +40,7 @@ export function playBase64(audioBase64: string, mimeType: string): Promise<void>
 export class Utterance {
   private chunks: Float32Array[] = [];
   private elapsedMs = 0;
+  private speechMs = 0;
   private silentMs = 0;
   private heardSpeech = false;
   private done: (wav: ArrayBuffer | null) => void = () => undefined;
@@ -70,8 +71,10 @@ export class Utterance {
       this.silentMs += CHUNK_MS;
     }
 
+    if (this.heardSpeech) this.speechMs += CHUNK_MS;
     if (this.heardSpeech && this.silentMs >= RECORDING.endSilenceMs) return this.finish();
-    if (this.elapsedMs >= RECORDING.maxMs) return this.finish();
+    // The length cap counts from the first word, not from the start of the listen window.
+    if (this.heardSpeech && this.speechMs >= RECORDING.maxMs) return this.finish();
     if (!this.heardSpeech && this.elapsedMs >= this.noSpeechMs) {
       if (this.watchdog) clearTimeout(this.watchdog);
       this.watchdog = null;
@@ -79,6 +82,13 @@ export class Utterance {
       return true;
     }
     return false;
+  }
+
+  /** Ends the utterance at once with no result (used when the shopkeeper puts Helper to sleep). */
+  cancel() {
+    if (this.watchdog) clearTimeout(this.watchdog);
+    this.watchdog = null;
+    this.done(null);
   }
 
   private finish(): boolean {

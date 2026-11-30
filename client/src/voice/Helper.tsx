@@ -3,17 +3,20 @@ import { api, reminders, type Card, type Lang, type TurnReply } from "../api";
 import { RECORDING, WAKE } from "../config";
 import { startMic, type MicHandle } from "./audio";
 import { chime, playBase64, Utterance } from "./speech";
+import { linesFor } from "./lines";
 import { WakeWordDetector } from "./wakeWord";
 import Orb, { type OrbMode } from "../ui/Orb";
 
+// Two quick taps put Helper to sleep (it stops listening until one tap wakes it).
+const DOUBLE_TAP_MS = 450;
+// A shopkeeper's speech with less confidence than this, when no command is open, is treated as noise.
+const MIN_CONFIDENCE = 0.5;
+
 // Voice loop: wake word -> "Yes?" -> one utterance -> session turn -> spoken reply.
-// While a session is open the wake word is ignored and Helper listens for
-// RECORDING.listenWindowMs after each reply. Silence asks "Are we done?".
+// After each command Helper listens for RECORDING.listenWindowMs (30 s) without the wake word.
+// While a session is open the wake word is ignored and silence in that window asks "Are we done?".
 
-type VState = "off" | "loading" | "listening" | "awake" | "recording" | "thinking" | "speaking";
-
-const NOT_SAVED = "Sorry, not saved.";
-const COULD_NOT_HEAR = "Sorry, could not hear that. Please say it again.";
+type VState = "off" | "loading" | "listening" | "awake" | "recording" | "thinking" | "speaking" | "sleeping";
 
 // The wake phrase as transcribed in Latin, Malayalam and Hindi script (a text filter, not the detector).
 const WAKE_PHRASE_WORDS = /\b(hey|hello)?\s*jarvis\b|(ഹേ\s*)?ജാർവിസ്|(हे\s*)?जार्विस/giu;
@@ -28,6 +31,8 @@ export default function Helper({ language }: { language: Lang | null }) {
   const [card, setCard] = useState<Card | null>(null);
   const [guesses, setGuesses] = useState<{ label: string; text: string }[]>([]);
   const failuresRef = useRef(0);
+  const lastTapRef = useRef(0);
+  const tapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const stateRef = useRef<VState>("off");
   const sessionRef = useRef(false);
@@ -35,6 +40,18 @@ export default function Helper({ language }: { language: Lang | null }) {
   const micRef = useRef<MicHandle | null>(null);
   const utteranceRef = useRef<Utterance | null>(null);
   const queueRef = useRef<Promise<void>>(Promise.resolve());
+
+  /**
+   * Runs one task after the previous ones. A task that fails is logged and the chain carries on.
+   * Before this, one failed step broke the chain for good: the wake word then never fired again
+   * until the orb was tapped (the "no response after Hey Jarvis" bug).
+   */
+  function enqueue(task: () => Promise<void>): Promise<void> {
+    queueRef.current = queueRef.current
+      .then(task)
+      .catch((err) => console.error("Voice task failed (listening continues):", err));
+    return queueRef.current;
+  }
   const langRef = useRef<Lang>(lang);
   langRef.current = lang;
 
@@ -67,6 +84,7 @@ export default function Helper({ language }: { language: Lang | null }) {
     if (reply.reply) addHistory(`Helper: ${reply.reply}`); // a silence with no open session replies with nothing
     setMessage(reply.reply);
     setCard(reply.card ?? null);
+    setGuesses(reply.guesses ?? []); // tap choices only when Helper did not understand
     setSessionOpen(reply.sessionOpen);
     if (!reply.sessionOpen) notifyActivity();
     sessionRef.current = reply.sessionOpen;
@@ -74,14 +92,31 @@ export default function Helper({ language }: { language: Lang | null }) {
     if (reply.sessionOpen) {
       await listenInSession();
     } else {
-      await resetDetector();
-      setBoth("listening");
-      setMessage(`Say "${WAKE.phraseHint}" to start.`);
+      await listenForNext();
     }
   }
 
-  /** Handles one captured utterance: transcribe, then send to the session engine. */
-  /** Sends typed or tapped text as a turn (used by the guess cards). */
+  /**
+   * After a command finishes: listen for RECORDING.listenWindowMs for the next one, no wake word.
+   * Only when that window passes in silence does Helper go back to waiting for "Hey Jarvis".
+   */
+  async function listenForNext() {
+    setBoth("recording");
+    setMessage("Listening for your next command...");
+    utteranceRef.current = new Utterance(RECORDING.listenWindowMs);
+    const wav = await utteranceRef.current.finished;
+    utteranceRef.current = null;
+    if (wav) {
+      await runTurn(wav);
+      return;
+    }
+    if (stateRef.current === "sleeping") return;
+    await resetDetector();
+    setBoth("listening");
+    setMessage(`Say "${WAKE.phraseHint}" to start.`);
+  }
+
+  /** Sends typed or tapped text as a turn (used by the command cards). */
   async function sendText(text: string) {
     setGuesses([]);
     failuresRef.current = 0;
@@ -92,28 +127,23 @@ export default function Helper({ language }: { language: Lang | null }) {
     try {
       await afterReply(await api.turn(text, langRef.current));
     } catch {
-      await afterReply({ reply: NOT_SAVED, sessionOpen: sessionRef.current });
+      await afterReply({ reply: linesFor(langRef.current).notSaved, sessionOpen: sessionRef.current });
     }
   }
 
   /**
-   * Misheard speech. The first time, ask again. After a second miss in a row, offer the most likely
-   * commands as tap cards, so the shopkeeper can tap instead of repeating themselves.
+   * Speech that was not clear. Inside a command, Helper asks again (and after a second miss says how to
+   * finish). With no command open, background noise is ignored silently: no reply, no cards.
    */
-  async function noisy(transcript: string) {
+  async function noisy() {
     setTranscript(null);
-    failuresRef.current += 1;
-    let reply = "Too noisy, please say it again.";
-    if (failuresRef.current >= 2) {
-      try {
-        const { guesses: list } = await api.guesses(transcript);
-        setGuesses(list);
-        reply = "Did you mean one of these? Tap one.";
-      } catch {
-        // Guesses are a nicety; the retry prompt still stands.
-      }
+    if (!sessionRef.current) {
+      await listenForNext();
+      return;
     }
-    await afterReply({ reply, sessionOpen: sessionRef.current });
+    failuresRef.current += 1;
+    const t = linesFor(langRef.current);
+    await afterReply({ reply: failuresRef.current >= 2 ? t.stillUnclear : t.sayAgain, sessionOpen: true });
   }
 
   async function runTurn(wav: ArrayBuffer) {
@@ -123,23 +153,23 @@ export default function Helper({ language }: { language: Lang | null }) {
     try {
       heard = await api.transcribe(wav, langRef.current);
     } catch {
-      await afterReply({ reply: COULD_NOT_HEAR, sessionOpen: sessionRef.current });
+      await afterReply({ reply: linesFor(langRef.current).couldNotHear, sessionOpen: sessionRef.current });
       return;
     }
-    if (heard.tooNoisy || !heard.transcript) {
-      await noisy(heard.transcript);
+    const weak = !sessionRef.current && heard.confidence < MIN_CONFIDENCE;
+    if (heard.tooNoisy || !heard.transcript || weak) {
+      await noisy();
       return;
     }
     // The wake phrase is ignored inside a session: drop its words before the engine sees them.
+    const hadWake = heard.transcript.replace(WAKE_PHRASE_WORDS, " ") !== heard.transcript;
     const cleaned = heard.transcript.replace(WAKE_PHRASE_WORDS, " ").replace(/\s+/g, " ").trim();
-    // Nothing audible after the wake phrase is removed: re-listen without a reply.
+    // Only the wake phrase was said after a command: answer it ("Yes?") and take the next words.
     if (!/[\p{L}\p{N}]/u.test(cleaned)) {
       failuresRef.current = 0;
-      if (sessionRef.current) {
-        await listenInSession();
-      } else {
-        setBoth("listening");
-      }
+      if (sessionRef.current) await listenInSession();
+      else if (hadWake) await answerWake();
+      else await listenForNext();
       return;
     }
     failuresRef.current = 0;
@@ -151,7 +181,7 @@ export default function Helper({ language }: { language: Lang | null }) {
       await afterReply(reply);
     } catch {
       // The engine did not confirm a save, so Helper must not claim one.
-      await afterReply({ reply: NOT_SAVED, sessionOpen: sessionRef.current });
+      await afterReply({ reply: linesFor(langRef.current).notSaved, sessionOpen: sessionRef.current });
     }
   }
 
@@ -166,6 +196,7 @@ export default function Helper({ language }: { language: Lang | null }) {
       await runTurn(wav);
       return;
     }
+    if (stateRef.current === "sleeping") return; // a double tap put Helper to sleep meanwhile
     // Nothing said within the window: ask "Are we done?" (or end, on a second silence).
     setBoth("thinking");
     setMessage("Thinking...");
@@ -182,15 +213,19 @@ export default function Helper({ language }: { language: Lang | null }) {
    * Without this, the tail of the wake phrase can fire the wake word a second time.
    */
   function resetDetector() {
-    queueRef.current = queueRef.current.then(async () => {
+    return enqueue(async () => {
       await detectorRef.current?.reset();
     });
-    return queueRef.current;
   }
 
   /** Wake from the wake word or the tap: chime, "Yes?", then one utterance. */
   async function wake() {
     if (stateRef.current !== "listening") return;
+    await answerWake();
+  }
+
+  /** "Yes?" and then one utterance. Used by the wake word, by the wake phrase heard in the listen window, and by a tap. */
+  async function answerWake() {
     setBoth("awake");
     void resetDetector();
     setMessage("Yes?");
@@ -202,11 +237,47 @@ export default function Helper({ language }: { language: Lang | null }) {
     const wav = await utteranceRef.current.finished;
     utteranceRef.current = null;
     if (!wav) {
+      if (stateRef.current === "sleeping") return;
       setBoth("listening");
       setMessage("I did not hear anything.");
       return;
     }
     await runTurn(wav);
+  }
+
+  /** Two quick taps: stop listening until one tap wakes Helper. */
+  function sleep() {
+    if (tapTimerRef.current) clearTimeout(tapTimerRef.current);
+    tapTimerRef.current = null;
+    if (!["listening", "recording", "awake"].includes(stateRef.current)) return;
+    setBoth("sleeping");
+    utteranceRef.current?.cancel();
+    setMessage(linesFor(langRef.current).sleeping);
+    setSessionOpen(false);
+  }
+
+  /** The orb: one tap wakes Helper (after a short pause, so a double tap can be told apart); two taps sleep it. */
+  function onOrbTap() {
+    if (stateRef.current === "off") {
+      void start();
+      return;
+    }
+    const now = Date.now();
+    if (now - lastTapRef.current < DOUBLE_TAP_MS) {
+      lastTapRef.current = 0;
+      sleep();
+      return;
+    }
+    lastTapRef.current = now;
+    tapTimerRef.current = setTimeout(() => {
+      tapTimerRef.current = null;
+      if (stateRef.current === "sleeping") {
+        setBoth("listening");
+        void wake();
+      } else {
+        void wake();
+      }
+    }, DOUBLE_TAP_MS);
   }
 
   function onChunk(chunk: Float32Array) {
@@ -217,7 +288,7 @@ export default function Helper({ language }: { language: Lang | null }) {
     }
     // The wake word is ignored while a session is open.
     if (current !== "listening" || sessionRef.current || !detectorRef.current) return;
-    queueRef.current = queueRef.current.then(async () => {
+    void enqueue(async () => {
       const detector = detectorRef.current;
       if (!detector || stateRef.current !== "listening" || sessionRef.current) return;
       const score = await detector.push(chunk);
@@ -300,13 +371,15 @@ export default function Helper({ language }: { language: Lang | null }) {
   const hint =
     state === "off"
       ? "Tap the orb to start"
-      : sessionOpen
+      : state === "sleeping"
+        ? "Asleep. Tap once to wake"
+        : sessionOpen
         ? "Session open. Keep talking, or say done."
         : `Say "${WAKE.phraseHint}"`;
 
   return (
     <section className="w-full space-y-5 text-center">
-      <Orb mode={mode} label={orbLabel} disabled={busy} onTap={() => (state === "off" ? void start() : void wake())} />
+      <Orb mode={mode} label={orbLabel} disabled={busy} onTap={onOrbTap} />
       <p className="text-xs uppercase tracking-[0.25em] text-[var(--neon-cyan)]">{hint}</p>
       <p className="min-h-[3rem] text-base text-gray-200" role="status">
         {message}
