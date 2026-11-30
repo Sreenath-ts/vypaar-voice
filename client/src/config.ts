@@ -16,4 +16,5 @@ export const RECORDING = {
   maxMs: 8000, // hard cap on one utterance
   noSpeechMs: 5000, // false wake: no command within 5 s after "Yes?" returns to idle
   listenWindowMs: 30000, // after each command, listen this long for the next one without the wake word
+  joinWindowMs: 4000, // a sentence that ends on an unfinished word ("വില") waits this long for the rest
 };

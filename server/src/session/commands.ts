@@ -110,7 +110,12 @@ export function remainderAfterStart(text: string): string {
   // The Malayalam bill rule: the start words are the "പുതിയ" and the bill word, anything after them is the rest.
   if (match.via === "fuzzy" && match.command === "BILLING" && match.score === 0.9) {
     const at = tokens.findIndex((t, i) => t === "പുതിയ" && isBillWord(tokens[i + 1]));
-    if (at >= 0) return [...tokens.slice(0, at), ...tokens.slice(at + 2)].join(" ");
+    if (at >= 0) {
+      // The verb after the bill word ("എടുക്കൂ" take, "എഴുതൂ" write) is part of the start phrase, not the bill.
+      let rest = tokens.slice(at + 2);
+      if (rest[0] && /^(എടു|എഴു)/.test(rest[0])) rest = rest.slice(1);
+      return [...tokens.slice(0, at), ...rest].join(" ");
+    }
   }
   let best: { start: number; end: number; score: number } | null = null;
   for (const phrase of START_PHRASES[match.command]) {

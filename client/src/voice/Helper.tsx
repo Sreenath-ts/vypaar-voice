@@ -7,6 +7,14 @@ import { linesFor } from "./lines";
 import { WakeWordDetector } from "./wakeWord";
 import Orb, { type OrbMode } from "../ui/Orb";
 
+// Words a sentence can end on while it is not finished (the price word of "സോപ്പ് വില", the rest comes next).
+const UNFINISHED_ENDINGS = ["വില", "വിലയെന്ത്", "എത്ര", "price", "vila", "daam", "kitna", "much", "rate", "कीमत", "दाम"];
+
+function endsUnfinished(text: string): boolean {
+  const last = text.toLowerCase().replace(/[.,!?।]+$/, "").split(/\s+/).pop() ?? "";
+  return UNFINISHED_ENDINGS.includes(last);
+}
+
 // Two quick taps put Helper to sleep (it stops listening until one tap wakes it).
 const DOUBLE_TAP_MS = 450;
 // A shopkeeper's speech with less confidence than this, when no command is open, is treated as noise.
@@ -147,7 +155,22 @@ export default function Helper({ language }: { language: Lang | null }) {
     await afterReply({ reply: failuresRef.current >= 2 ? t.stillUnclear : t.sayAgain, sessionOpen: true });
   }
 
-  async function runTurn(wav: ArrayBuffer) {
+  /** Waits briefly for the rest of an unfinished sentence. If nothing comes, the words heard so far are sent. */
+  async function listenForRest(pending: string) {
+    setBoth("recording");
+    setMessage("Listening...");
+    utteranceRef.current = new Utterance(RECORDING.joinWindowMs);
+    const wav = await utteranceRef.current.finished;
+    utteranceRef.current = null;
+    if (stateRef.current === "sleeping") return;
+    if (wav) {
+      await runTurn(wav, pending);
+      return;
+    }
+    await sendText(pending);
+  }
+
+  async function runTurn(wav: ArrayBuffer, prefix = "") {
     setBoth("thinking");
     setMessage("Thinking...");
     let heard;
@@ -159,12 +182,23 @@ export default function Helper({ language }: { language: Lang | null }) {
     }
     const weak = !sessionRef.current && heard.confidence < MIN_CONFIDENCE;
     if (heard.tooNoisy || !heard.transcript || weak) {
+      // The rest of an unfinished sentence was not heard: send what came before it.
+      if (prefix) {
+        await sendText(prefix);
+        return;
+      }
       await noisy();
       return;
     }
     // The wake phrase is ignored inside a session: drop its words before the engine sees them.
     const hadWake = heard.transcript.replace(WAKE_PHRASE_WORDS, " ") !== heard.transcript;
-    const cleaned = heard.transcript.replace(WAKE_PHRASE_WORDS, " ").replace(/\s+/g, " ").trim();
+    const cleanedNow = heard.transcript.replace(WAKE_PHRASE_WORDS, " ").replace(/\s+/g, " ").trim();
+    // A sentence that ends on an unfinished word waits a moment, so a pause does not split it.
+    if (!prefix && endsUnfinished(cleanedNow)) {
+      await listenForRest(cleanedNow);
+      return;
+    }
+    const cleaned = [prefix, cleanedNow].filter(Boolean).join(" ");
     // Only the wake phrase was said after a command: answer it ("Yes?") and take the next words.
     if (!/[\p{L}\p{N}]/u.test(cleaned)) {
       failuresRef.current = 0;

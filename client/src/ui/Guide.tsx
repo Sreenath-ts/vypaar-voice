@@ -41,7 +41,7 @@ const TEXT: Record<Lang, Text> = {
       },
       {
         header: "Let's check sales",
-        say: "For example: \"Today's sales\", \"Last two weeks\", \"Most profitable item\".",
+        say: "Ask in your own words. For example: \"Today's sales\", \"How much did we sell yesterday?\", \"This week\", \"Last month\", \"Biscuit sales this week\", \"Sales from 1/11 to 10/11\", \"Best seller this month\".",
       },
       {
         header: "Remind me",
@@ -77,7 +77,7 @@ const TEXT: Record<Lang, Text> = {
       },
       {
         header: "सेल्स दिखाओ",
-        say: "जैसे: \"आज की सेल्स\", \"पिछले दो हफ्ते\", \"सबसे ज़्यादा मुनाफा\"।",
+        say: "किसी भी तरह पूछ सकते हैं। जैसे: \"आज की सेल्स\", \"कल कितनी बिक्री हुई?\", \"इस हफ्ते\", \"पिछले महीने\", \"बिस्किट इस हफ्ते कितना बिका?\", \"1/11 से 10/11 तक\", \"इस महीने सबसे ज़्यादा बिका\"।",
       },
       {
         header: "याद दिलाना",
@@ -113,7 +113,7 @@ const TEXT: Record<Lang, Text> = {
       },
       {
         header: "സെയിൽസ് നോക്കൂ",
-        say: "ഉദാഹരണം: \"ഇന്നത്തെ സെയിൽസ്\", \"കഴിഞ്ഞ രണ്ട് ആഴ്ച\", \"ഏറ്റവും ലാഭം കിട്ടിയ സാധനം\".",
+        say: "ഏതു രീതിയിലും ചോദിക്കാം. ഉദാഹരണം: \"ഇന്നത്തെ സെയിൽസ്\", \"ഇന്നലെ എത്ര വിറ്റു?\", \"ഈ ആഴ്ച\", \"കഴിഞ്ഞ മാസം\", \"ബിസ്ക്കറ്റ് ഈ ആഴ്ച എത്ര വിറ്റു?\", \"1/11 മുതൽ 10/11 വരെ\", \"ഈ മാസം ഏറ്റവും കൂടുതൽ വിറ്റത്\".",
       },
       {
         header: "ഓർമ്മിപ്പിക്കൂ",

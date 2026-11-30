@@ -127,15 +127,56 @@ export const say = {
     }),
   reminderSpoken: (task: string, lang: Lang) =>
     pick(lang, { en: `Reminder: ${task}.`, hi: `Yaad dilana: ${task}.`, ml: `Ormippikkal: ${task}.` }),
-  salesLabel: (period: "today" | "two_weeks" | "month", lang: Lang) =>
+  salesLabel: (key: string, lang: Lang, n?: number, custom?: string) => {
+    if (key === "days") return pick(lang, { en: `Last ${n} days`, hi: `पिछले ${n} दिन`, ml: `കഴിഞ്ഞ ${n} ദിവസം` });
+    if (key === "custom") return custom ?? "";
+    const words: Record<string, { en: string; hi: string; ml: string }> = {
+      today: { en: "Today", hi: "आज", ml: "ഇന്ന്" },
+      yesterday: { en: "Yesterday", hi: "कल", ml: "ഇന്നലെ" },
+      this_week: { en: "This week", hi: "इस हफ्ते", ml: "ഈ ആഴ്ച" },
+      last_week: { en: "Last week", hi: "पिछले हफ्ते", ml: "കഴിഞ്ഞ ആഴ്ച" },
+      two_weeks: { en: "Last two weeks", hi: "पिछले दो हफ्ते", ml: "കഴിഞ്ഞ രണ്ട് ആഴ്ച" },
+      this_month: { en: "This month", hi: "इस महीने", ml: "ഈ മാസം" },
+      last_month: { en: "Last month", hi: "पिछले महीने", ml: "കഴിഞ്ഞ മാസം" },
+    };
+    return words[key] ? pick(lang, words[key]) : key;
+  },
+  salesAsk: (lang: Lang) =>
     pick(lang, {
-      en: { today: "Today", two_weeks: "Last two weeks", month: "This month" }[period],
-      hi: { today: "आज", two_weeks: "पिछले दो हफ्ते", month: "इस महीने" }[period],
-      ml: { today: "ഇന്ന്", two_weeks: "കഴിഞ്ഞ രണ്ട് ആഴ്ച", month: "ഈ മാസം" }[period],
+      en: "What do you want to check? Today's sales, yesterday, this week, last week, this month, a product's sales, or a date like 1/11 to 10/11.",
+      hi: "Kya dekhna hai? Aaj ki sales, kal, is hafte, pichle hafte, is mahine, kisi product ki sales, ya 1/11 se 10/11 tak.",
+      ml: "എന്തു അറിയണം? ഇന്നത്തെ സെയിൽസ്, ഇന്നലെ, ഈ ആഴ്ച, കഴിഞ്ഞ ആഴ്ച, ഈ മാസം, ഒരു സാധനത്തിന്റെ സെയിൽസ്, അല്ലെങ്കിൽ 1/11 മുതൽ 10/11 വരെ.",
+    }),
+  salesNotUnderstood: (lang: Lang) =>
+    pick(lang, {
+      en: "I did not find that. Say a period like today, yesterday, this week or last month, or a product name.",
+      hi: "Yeh samajh nahin aaya. Aaj, kal, is hafte, pichle mahine, ya product ka naam bolein.",
+      ml: "മനസ്സിലായില്ല. ഇന്ന്, ഇന്നലെ, ഈ ആഴ്ച, കഴിഞ്ഞ മാസം, അല്ലെങ്കിൽ സാധനത്തിന്റെ പേര് പറയൂ.",
+    }),
+  salesNoProduct: (lang: Lang) =>
+    pick(lang, {
+      en: "That product is not in your stock list.",
+      hi: "Yeh product aapki stock list mein nahin hai.",
+      ml: "ആ സാധനം സ്റ്റോക്ക് ലിസ്റ്റിൽ ഇല്ല.",
+    }),
+  salesEarlier: (lang: Lang) => pick(lang, { en: "Before", hi: "पहले", ml: "മുമ്പ്" }),
+  topSales: (names: string, lang: Lang) =>
+    pick(lang, { en: `Top: ${names}.`, hi: `सबसे ज़्यादा: ${names}।`, ml: `കൂടുതൽ വിറ്റത്: ${names}.` }),
+  productSold: (name: string, label: string, qty: string, amount: string, lang: Lang) =>
+    pick(lang, {
+      en: `${label}, ${name}: ${qty} sold, ${amount} rupees.`,
+      hi: `${label}, ${name}: ${qty} बिके, ${amount} रुपये।`,
+      ml: `${label}, ${name}: ${qty} വിറ്റു, ${amount} രൂപ.`,
+    }),
+  productNone: (name: string, label: string, lang: Lang) =>
+    pick(lang, {
+      en: `${label}, ${name}: none sold.`,
+      hi: `${label}, ${name}: koi bikri nahin।`,
+      ml: `${label}, ${name}: വിറ്റിട്ടില്ല.`,
     }),
   salesSummary: (label: string, bills: number, amount: string, lang: Lang) =>
     pick(lang, {
-      en: `${label}: ${bills} bills, ${amount} rupees.`,
+      en: `${label}: ${bills} ${bills === 1 ? "bill" : "bills"}, ${amount} rupees.`,
       hi: `${label}: ${bills} बिल, ${amount} रुपये।`,
       ml: `${label}: ${bills} ബിൽ, ${amount} രൂപ.`,
     }),

@@ -11,15 +11,15 @@ import {
   type BaseUnit,
 } from "../data/units.js";
 import type { Lang } from "../voice/phrases.js";
-import { containsWord, ABORT_WORDS, COMPLETE_WORDS, CHANGE_WORDS, SAME_AS_LAST_WORDS, YES_WORDS, matchStartFuzzy, type StartCommand } from "./commands.js";
+import { containsWord, ABORT_WORDS, COMPLETE_WORDS, CHANGE_WORDS, SAME_AS_LAST_WORDS, YES_WORDS, matchStartFuzzy, remainderAfterStart, type StartCommand } from "./commands.js";
 import { OVERRIDE_WORDS, QUESTION_WORDS, numberWord, parseNumber } from "./numbers.js";
 import { correctionOf, nameFromWords, readPack, readSlots, type Slots } from "./slots.js";
 import { contextFor, type ConvoTurn } from "./context.js";
 import { dueFromWords, taskFromWords } from "./reminderLocal.js";
-import { extractUpdate, inventoryIntent, parseReminder, resolveProduct, understandItems } from "./llm.js";
+import { extractUpdate, inventoryIntent, parseReminder, resolveProduct, salesIntent, understandItems } from "./llm.js";
 import { say, quantityText, unitWord } from "./flowText.js";
 import { msg } from "./messages.js";
-import { formatWhen, istStartOfDay, istStartOfMonth } from "./time.js";
+import { formatWhen, istStartOfDay } from "./time.js";
 
 // The five command flows, plus the read-only inventory check. Each one plugs into the session engine
 // through CommandFlow. Data is written only in commit(), after the shopkeeper says OK.
@@ -835,83 +835,282 @@ function billingReply(s: BillState, lang: Lang): { reply: string; state: BillSta
 }
 
 // ---------------------------------------------------------------------------
-// 4. Sales report (read-only)
+// 4. Sales (read-only). "Let's check sales" asks what to check. Then any words: a period (today, yesterday,
+// this week, last week, last 7 days, a date range), a product, profit, or the model reads the sentence.
+// The check stays open for follow-ups ("and yesterday?", "biscuit?"), which use the last period.
 // ---------------------------------------------------------------------------
 
-type SalesPeriod = "today" | "two_weeks" | "month";
+type SalesKey = "today" | "yesterday" | "this_week" | "last_week" | "two_weeks" | "this_month" | "last_month" | "days" | "custom";
+type SalesRange = { key: SalesKey; from: Date; to: Date; days?: number; custom?: string };
 
-function salesRequest(text: string): { period: SalesPeriod; profit: boolean } {
-  const t = normalize(text);
-  const profit = /profit|munafa|laabh|labh|ലാഭ|മുനാഫ|लाभ|मुनाफ|sabse|सबसे|ettavum/.test(t);
-  let period: SalesPeriod = "today";
-  if (/two week|2 week|do hafte|randu aazhcha|aazhcha|ആഴ്ച|हफ्ते/.test(t)) period = "two_weeks";
-  else if (/month|mahine|maasam|മാസ|महीने/.test(t)) period = "month";
-  return { period, profit };
+const SALES_IST = (5 * 60 + 30) * 60 * 1000;
+const SALES_WORDS = ["sale", "sales", "sold", "bill", "bills", "വിൽപ്പന", "സെയിൽസ്", "ബിൽ", "ബില്ല്", "बिक्री", "सेल्स", "बिल", "बिका"];
+
+/** IST midnight of the given IST calendar date, as an instant. */
+function istDate(y: number, m: number, d: number): Date {
+  return new Date(Date.UTC(y, m, d) - SALES_IST);
+}
+
+/** The IST calendar date and weekday (0 = Sunday) of an instant. */
+function istParts(now: Date) {
+  const s = new Date(now.getTime() + SALES_IST);
+  return { y: s.getUTCFullYear(), m: s.getUTCMonth(), d: s.getUTCDate(), dow: s.getUTCDay() };
+}
+
+/** The range of a named period, in IST. The week starts on Monday. */
+function rangeFor(key: SalesKey, now: Date, days = 7, custom?: { from: Date; to: Date; label: string }): SalesRange {
+  const { y, m, d, dow } = istParts(now);
+  const sinceMonday = (dow + 6) % 7;
+  switch (key) {
+    case "today":
+      return { key, from: istDate(y, m, d), to: istDate(y, m, d + 1) };
+    case "yesterday":
+      return { key, from: istDate(y, m, d - 1), to: istDate(y, m, d) };
+    case "this_week":
+      return { key, from: istDate(y, m, d - sinceMonday), to: istDate(y, m, d - sinceMonday + 7) };
+    case "last_week":
+      return { key, from: istDate(y, m, d - sinceMonday - 7), to: istDate(y, m, d - sinceMonday) };
+    case "two_weeks":
+      return { key, from: istDate(y, m, d - 13), to: istDate(y, m, d + 1) };
+    case "this_month":
+      return { key, from: istDate(y, m, 1), to: istDate(y, m + 1, 1) };
+    case "last_month":
+      return { key, from: istDate(y, m - 1, 1), to: istDate(y, m, 1) };
+    case "days":
+      return { key, days, from: istDate(y, m, d - (days - 1)), to: istDate(y, m, d + 1) };
+    case "custom":
+      return { key, from: custom!.from, to: custom!.to, custom: custom!.label };
+  }
+}
+
+/** The period just before this one, for the comparison line. */
+function previousRange(r: SalesRange, now: Date): SalesRange {
+  if (r.key === "this_month") return rangeFor("last_month", now);
+  if (r.key === "last_month") {
+    const f = new Date(r.from.getTime() + SALES_IST);
+    return { key: "custom", from: istDate(f.getUTCFullYear(), f.getUTCMonth() - 1, 1), to: r.from };
+  }
+  const span = r.to.getTime() - r.from.getTime();
+  return { key: r.key, days: r.days, from: new Date(r.from.getTime() - span), to: r.from };
+}
+
+/** Reads a period from the words: "yesterday", "this week", "last month", "last 7 days", "1/11 to 10/11". */
+function salesRangeFromText(text: string, now: Date): SalesRange | null {
+  const lower = text.toLowerCase();
+  const { y } = istParts(now);
+
+  // A date range: two day/month dates ("1/11 to 10/11"). Indian order: day first.
+  const dates = [...lower.matchAll(/(\d{1,2})[/.\-](\d{1,2})/g)];
+  if (dates.length >= 2) {
+    const a = dates[0]!;
+    const b = dates[1]!;
+    const monthA = Number(a[2]);
+    const monthB = Number(b[2]);
+    if (monthA >= 1 && monthA <= 12 && monthB >= 1 && monthB <= 12) {
+      const from = istDate(y, monthA - 1, Number(a[1]));
+      const to = istDate(y, monthB - 1, Number(b[1]) + 1);
+      if (to > from) {
+        return rangeFor("custom", now, 0, { from, to, label: `${a[1]}/${a[2]} - ${b[1]}/${b[2]}` });
+      }
+    }
+  }
+
+  const days = lower.match(/(?:last|past)\s+(\d{1,2})\s*days?|(\d{1,2})\s*(?:days?|ദിവസം|दिन)/);
+  if (days) return rangeFor("days", now, Number(days[1] ?? days[2]));
+  if (/yesterday|ഇന്നലെ|कल/.test(lower)) return rangeFor("yesterday", now);
+  if (/last week|previous week|കഴിഞ്ഞ ആഴ്ച|പോയ ആഴ്ച|पिछले हफ्ते|पिछले सप्ताह/.test(lower)) return rangeFor("last_week", now);
+  if (/two weeks|2 weeks|fortnight|രണ്ട് ആഴ്ച|randu aazhcha|do hafte|दो हफ्ते/.test(lower)) return rangeFor("two_weeks", now);
+  if (/last month|previous month|കഴിഞ്ഞ മാസം|पिछले महीने/.test(lower)) return rangeFor("last_month", now);
+  if (/this month|ഈ മാസം|इस महीने|month|മാസം|महीने/.test(lower)) return rangeFor("this_month", now);
+  if (/this week|ഈ ആഴ്ച|इस हफ्ते|इस सप्ताह|week|ആഴ്ച|हफ्ते/.test(lower)) return rangeFor("this_week", now);
+  if (/today|ഇന്ന്|ഇന്നത്തെ|आज/.test(lower)) return rangeFor("today", now);
+  return null;
+}
+
+/** Words of a sales question that are not a product: sales, periods, asking words. */
+const SALES_FILLER = new Set([
+  "sale", "sales", "sold", "sell", "how", "much", "many", "did", "we", "today", "yesterday", "week", "month",
+  "last", "this", "bill", "bills", "show", "tell", "me", "the", "of", "and", "what", "is", "are", "past", "days", "day",
+  "ഇന്ന്", "ഇന്നലെ", "ഇന്നത്തെ", "സെയിൽസ്", "എത്ര", "വിറ്റു", "പറയൂ", "നോക്കൂ", "ആഴ്ച", "മാസം", "ഈ", "കഴിഞ്ഞ",
+  "വിൽപ്പന", "ബിൽ", "ബില്ല്", "രണ്ട്", "എന്ത്", "ഏറ്റവും", "കൂടുതൽ", "മുഴുവൻ", "ദിവസം",
+  "आज", "कल", "की", "का", "सेल्स", "बिका", "बिके", "कितना", "कितनी", "इस", "हफ्ते", "महीने", "दिखाओ", "बिक्री",
+  "पिछले", "दो", "सबसे", "ज़्यादा", "मुनाफा", "दिन", "बिल",
+]);
+
+/** True when the sentence has a word that is not a sales or period word, a number or a date: a product name. */
+function hasUnknownWord(text: string): boolean {
+  return normalize(text)
+    .split(" ")
+    .filter((w) => w.length > 0)
+    .filter((w) => !SALES_FILLER.has(w) && !/^\d+$/.test(w) && !/^\d+[/.\-]\d+$/.test(w))
+    .some((w) => /\p{L}/u.test(w));
+}
+
+/** Whether the words ask for profit (the best seller, as there are no costs yet). */
+function profitWanted(text: string): boolean {
+  return /profit|munafa|laabh|labh|ലാഭ|മുനാഫ|लाभ|मुनाफ|sabse|सबसे|ettavum|ഏറ്റവും/.test(normalize(text));
+}
+
+function saveSalesRange(r: SalesRange) {
+  return { key: r.key, from: r.from.toISOString(), to: r.to.toISOString(), days: r.days, custom: r.custom };
+}
+
+function restoreSalesRange(v: unknown): SalesRange | null {
+  if (!v || typeof v !== "object") return null;
+  const o = v as { key?: SalesKey; from?: string; to?: string; days?: number; custom?: string };
+  if (!o.key || !o.from || !o.to) return null;
+  return { key: o.key, from: new Date(o.from), to: new Date(o.to), days: o.days, custom: o.custom };
+}
+
+function salesRangeLabel(r: SalesRange, lang: Lang): string {
+  return say.salesLabel(r.key, lang, r.days, r.custom);
+}
+
+/** The label of the comparison period: yesterday for today, last week for this week, and so on. */
+function compareLabel(r: SalesRange, lang: Lang): string {
+  const key = r.key === "today" ? "yesterday" : r.key === "this_week" ? "last_week" : r.key === "this_month" ? "last_month" : null;
+  return key ? say.salesLabel(key, lang) : say.salesEarlier(lang);
+}
+
+async function billsIn(userId: string, r: SalesRange) {
+  return prisma.bill.findMany({
+    where: { userId, createdAt: { gte: r.from, lt: r.to } },
+    select: { totalPaise: true, items: { select: { productId: true, quantity: true, lineTotalPaise: true } } },
+  });
+}
+
+type SalesBills = Awaited<ReturnType<typeof billsIn>>;
+
+/** Bill count, total, and per-product quantity and revenue for a set of bills. */
+function tallySales(bills: SalesBills) {
+  const byProduct = new Map<string, { qty: number; revenue: number }>();
+  let total = 0;
+  for (const b of bills) {
+    total += b.totalPaise;
+    for (const it of b.items) {
+      const agg = byProduct.get(it.productId) ?? { qty: 0, revenue: 0 };
+      agg.qty += Number(it.quantity);
+      agg.revenue += it.lineTotalPaise;
+      byProduct.set(it.productId, agg);
+    }
+  }
+  return { count: bills.length, total, byProduct };
+}
+
+async function productSalesAnswer(userId: string, p: Product, r: SalesRange, state: FlowState, lang: Lang): Promise<FlowOutput> {
+  const tally = tallySales(await billsIn(userId, r));
+  const agg = tally.byProduct.get(p.id) ?? { qty: 0, revenue: 0 };
+  const label = salesRangeLabel(r, lang);
+  const qty = quantityText(agg.qty, p.unit, lang);
+  const amount = formatINR(agg.revenue);
+  return {
+    reply: agg.qty > 0 ? say.productSold(p.name, label, qty, amount, lang) : say.productNone(p.name, label, lang),
+    state: { ...state, lastSales: saveSalesRange(r), lastSummary: `Checked sales of ${p.name} (${label})` },
+    card: { title: label, lines: [say.salesLine(p.name, qty, amount, lang)] },
+  };
+}
+
+async function totalsSalesAnswer(userId: string, r: SalesRange, state: FlowState, lang: Lang, now: Date): Promise<FlowOutput> {
+  const products = await loadProducts(userId);
+  const tally = tallySales(await billsIn(userId, r));
+  // Today's answer stands on its own; the other periods also compare with the period before.
+  const prev = r.key === "today" ? null : tallySales(await billsIn(userId, previousRange(r, now)));
+  const label = salesRangeLabel(r, lang);
+  // Most sold: the most units sold first; the amount breaks a tie.
+  const top = [...tally.byProduct.entries()]
+    .sort((a, b) => b[1].qty - a[1].qty || b[1].revenue - a[1].revenue)
+    .slice(0, 5);
+  const topNames = top
+    .slice(0, 3)
+    .map(([id]) => products.find((p) => p.id === id)?.name ?? "")
+    .filter(Boolean)
+    .join(", ");
+  const lines = top.map(([id, agg]) => {
+    const p = products.find((x) => x.id === id);
+    return say.salesLine(p?.name ?? "Item", quantityText(agg.qty, p?.unit ?? "piece", lang), formatINR(agg.revenue), lang);
+  });
+  const now1 = tally.count === 0 ? say.salesNone(label, lang) : say.salesSummary(label, tally.count, formatINR(tally.total), lang);
+  const withTop = topNames ? `${now1} ${say.topSales(topNames, lang)}` : now1;
+  const withCompare = prev ? `${withTop} ${say.salesSummary(compareLabel(r, lang), prev.count, formatINR(prev.total), lang)}` : withTop;
+  return {
+    reply: withCompare,
+    state: { ...state, lastSales: saveSalesRange(r), lastSummary: `Checked ${label} sales: ${tally.count} bills, Rs ${formatINR(tally.total)}` },
+    card: { title: label, lines: lines.length ? lines : [say.noSalesLine(lang)] },
+  };
+}
+
+async function profitSalesAnswer(userId: string, r: SalesRange, state: FlowState, lang: Lang): Promise<FlowOutput> {
+  const products = await loadProducts(userId);
+  const tally = tallySales(await billsIn(userId, r));
+  let best: { name: string; profit: number; costKnown: boolean } | null = null;
+  for (const [id, agg] of tally.byProduct) {
+    const p = products.find((x) => x.id === id);
+    if (!p) continue;
+    const costKnown = p.costPaise !== null;
+    const value = costKnown ? agg.revenue - Math.round((p.costPaise ?? 0) * agg.qty) : agg.revenue;
+    if (!best || value > best.profit) best = { name: p.name, profit: value, costKnown };
+  }
+  if (!best) return { reply: say.profitNone(lang), state: { ...state, lastSales: saveSalesRange(r), lastSummary: "Checked most profitable item: no sales" } };
+  // Profit is known only when the cost is entered; otherwise the honest answer is the most sold.
+  const amount = formatINR(best.profit);
+  return {
+    reply: best.costKnown ? say.profitItem(best.name, amount, lang) : say.mostSold(best.name, amount, lang),
+    state: { ...state, lastSales: saveSalesRange(r), lastSummary: `Checked ${best.costKnown ? "most profitable" : "most sold"} item: ${best.name}` },
+    card: {
+      title: best.costKnown ? say.profitTitle(lang) : say.mostSoldTitle(lang),
+      lines: [best.costKnown ? say.profitLine(best.name, amount, lang) : say.soldLine(best.name, amount, lang)],
+    },
+  };
 }
 
 const salesFlow: CommandFlow = {
   readOnly: true,
   confirmWords: [],
 
-  // "Let's check sales" answers today's sales at once; words after it ("most profit") narrow the answer.
+  // "Let's check sales" asks what to check, as stock does. Words after it in the same sentence are the question.
   async start(ctx) {
-    return this.handle({ ...ctx, text: ctx.text || "today" });
+    if (remainderAfterStart(ctx.text).trim() === "") return { reply: say.salesAsk(ctx.lang), state: { ...ctx.state } };
+    return this.handle(ctx);
   },
 
   async handle(ctx) {
-    const { period, profit } = salesRequest(ctx.text);
+    const { text, lang } = ctx;
+    const state: FlowState = { ...ctx.state };
     const now = new Date();
-    const since =
-      period === "today" ? istStartOfDay(now) : period === "month" ? istStartOfMonth(now) : new Date(now.getTime() - 14 * 24 * 3600 * 1000);
-    const label = say.salesLabel(period, ctx.lang);
-    const bills = await prisma.bill.findMany({
-      where: { userId: ctx.userId, createdAt: { gte: since } },
-      select: { totalPaise: true, items: { select: { productId: true, quantity: true, lineTotalPaise: true } } },
-    });
+    // The command word alone ("sales", "സെയിൽസ് നോക്കൂ") asks what to check; it is not a question about yesterday.
+    if (!text.trim() || remainderAfterStart(text).trim() === "") return { reply: say.salesAsk(lang), state };
+
     const products = await loadProducts(ctx.userId);
-    const byProduct = new Map<string, { qty: number; revenue: number }>();
-    for (const b of bills) {
-      for (const it of b.items) {
-        const agg = byProduct.get(it.productId) ?? { qty: 0, revenue: 0 };
-        agg.qty += Number(it.quantity);
-        agg.revenue += it.lineTotalPaise;
-        byProduct.set(it.productId, agg);
+    let range: SalesRange | null = salesRangeFromText(text, now);
+    let named: Product | null = productNamed(text, products) ?? productNearby(text, products);
+    let profit = profitWanted(text);
+    const salesWord = mentionsLoose(text, SALES_WORDS);
+
+    // Not in words we know: the model reads it, the same way stock does.
+    if (!range && !named && !profit && !salesWord) {
+      const read = await salesIntent(text, products.map((p) => p.name), contextFor(ctx.history));
+      if (read.intent === "none") return { reply: say.salesNotUnderstood(lang), state };
+      if (read.intent === "product") named = products.find((p) => p.name === read.product) ?? null;
+      if (read.intent === "profit") profit = true;
+      if (read.intent === "totals" && read.period) range = rangeFor(read.period as SalesKey, now);
+      if (read.intent === "product" && !named) return { reply: say.salesNotUnderstood(lang), state };
+    }
+
+    // A period with a word that is not a known product ("biscuit sales today"): the model is asked for the product,
+    // and a product that is not in the shop is said so, instead of answering with the total.
+    if (!named && range && hasUnknownWord(text)) {
+      const read = await salesIntent(text, products.map((p) => p.name), contextFor(ctx.history));
+      if (read.intent === "product") {
+        named = products.find((p) => p.name === read.product) ?? null;
+        if (!named) return { reply: say.salesNoProduct(lang), state };
       }
     }
 
-    if (profit) {
-      let best: { name: string; profit: number; costKnown: boolean } | null = null;
-      for (const [id, agg] of byProduct) {
-        const p = byId(products, id);
-        if (!p) continue;
-        const costKnown = p.costPaise !== null;
-        const value = costKnown ? agg.revenue - Math.round((p.costPaise ?? 0) * agg.qty) : agg.revenue;
-        if (!best || value > best.profit) best = { name: p.name, profit: value, costKnown };
-      }
-      if (!best) return { reply: say.profitNone(ctx.lang), state: { ...ctx.state, lastSummary: "Checked most profitable item: no sales" } };
-      // Profit is known only when the cost is entered; otherwise the honest answer is the most sold.
-      const amount = formatINR(best.profit);
-      return {
-        reply: best.costKnown ? say.profitItem(best.name, amount, ctx.lang) : say.mostSold(best.name, amount, ctx.lang),
-        state: { ...ctx.state, lastSummary: `Checked ${best.costKnown ? "most profitable" : "most sold"} item: ${best.name}` },
-        card: {
-          title: best.costKnown ? say.profitTitle(ctx.lang) : say.mostSoldTitle(ctx.lang),
-          lines: [best.costKnown ? say.profitLine(best.name, amount, ctx.lang) : say.soldLine(best.name, amount, ctx.lang)],
-        },
-      };
-    }
-
-    const total = bills.reduce((sum, b) => sum + b.totalPaise, 0);
-    const top = [...byProduct.entries()]
-      .sort((a, b) => b[1].revenue - a[1].revenue)
-      .slice(0, 5)
-      .map(([id, agg]) => {
-        const p = byId(products, id);
-        return say.salesLine(p?.name ?? "Item", quantityText(agg.qty, p?.unit ?? "piece", ctx.lang), formatINR(agg.revenue), ctx.lang);
-      });
-    const reply = bills.length === 0 ? say.salesNone(label, ctx.lang) : say.salesSummary(label, bills.length, formatINR(total), ctx.lang);
-    const lastSummary = bills.length === 0 ? `Checked ${period} sales: none` : `Checked ${period} sales: ${bills.length} bills, Rs ${formatINR(total)}`;
-    return { reply, state: { ...ctx.state, lastSummary }, card: { title: label, lines: top.length ? top : [say.noSalesLine(ctx.lang)] } };
+    // A follow-up with no period ("biscuit?") keeps the last period; the default is today.
+    const r = range ?? restoreSalesRange(state.lastSales) ?? rangeFor("today", now);
+    if (named) return productSalesAnswer(ctx.userId, named, r, state, lang);
+    if (profit) return profitSalesAnswer(ctx.userId, r, state, lang);
+    return totalsSalesAnswer(ctx.userId, r, state, lang, now);
   },
 
   readBack: () => null,

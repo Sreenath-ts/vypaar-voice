@@ -244,7 +244,10 @@ describe("1b. add product: every detail in every reply", () => {
 
 describe("4. sales report", () => {
   it("answers today's sales at once with a card, and the check stays open for the next question", async () => {
-    const today = await handleTurn(shop, "Let's check sales");
+    const asked = await handleTurn(shop, "Let's check sales");
+    expect(asked.reply).toContain("What do you want to check?");
+    expect(asked.sessionOpen).toBe(true);
+    const today = await handleTurn(shop, "today's sales");
     expect(today.reply).toContain("160 rupees");
     expect(today.card?.lines.length).toBeGreaterThan(0);
     expect(today.sessionOpen).toBe(true);

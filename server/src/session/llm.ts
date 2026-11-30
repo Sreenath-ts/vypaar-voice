@@ -170,3 +170,39 @@ export async function inventoryIntent(query: string, names: string[], context = 
     return { intent: "none", product: null };
   }
 }
+
+export type SalesIntent = { intent: "totals" | "product" | "profit" | "none"; period: string | null; product: string | null };
+
+/**
+ * Reads a sales question in any words. The period must be one of the known periods and the product one of the
+ * shop's own names, so the model cannot invent either. Returns "none" when unsure or when the model fails.
+ */
+export async function salesIntent(query: string, names: string[], context = ""): Promise<SalesIntent> {
+  const none: SalesIntent = { intent: "none", period: null, product: null };
+  try {
+    const reply = await chatCompletion(
+      [
+        {
+          role: "system",
+          content:
+            "A shopkeeper asks about the sales in their shop, in Hindi, Malayalam, English or a mix. " +
+            `The shop sells exactly these products: ${JSON.stringify(names)}. ` +
+            'Return ONLY one JSON object: {"intent": "totals" (sales of a period), "product" (sales of one product), ' +
+            '"profit" (the best seller), or "none" (not a sales question); "period": one of "today", "yesterday", ' +
+            '"this_week", "last_week", "two_weeks", "this_month", "last_month" or null; "product": the exact name from ' +
+            'the list the question is about, or null}. Never return a product name that is not in the list.',
+        },
+        { role: "user", content: withContext(query, context) },
+      ],
+      8_000,
+    );
+    const obj = parseJsonObject(reply) as { intent?: unknown; period?: unknown; product?: unknown } | null;
+    const intent = obj?.intent === "totals" || obj?.intent === "product" || obj?.intent === "profit" ? obj.intent : "none";
+    const periods = ["today", "yesterday", "this_week", "last_week", "two_weeks", "this_month", "last_month"];
+    const period = typeof obj?.period === "string" && periods.includes(obj.period) ? obj.period : null;
+    const product = typeof obj?.product === "string" && names.includes(obj.product) ? obj.product : null;
+    return { intent, period, product };
+  } catch {
+    return none;
+  }
+}
