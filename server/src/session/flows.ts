@@ -15,6 +15,7 @@ import { containsWord, ABORT_WORDS, COMPLETE_WORDS, CHANGE_WORDS, SAME_AS_LAST_W
 import { OVERRIDE_WORDS, QUESTION_WORDS, numberWord, parseNumber } from "./numbers.js";
 import { correctionOf, nameFromWords, readPack, readSlots, type Slots } from "./slots.js";
 import { contextFor, type ConvoTurn } from "./context.js";
+import { dueFromWords, taskFromWords } from "./reminderLocal.js";
 import { extractUpdate, inventoryIntent, parseReminder, resolveProduct, understandItems } from "./llm.js";
 import { say, quantityText, unitWord } from "./flowText.js";
 import { msg } from "./messages.js";
@@ -940,9 +941,14 @@ const reminderFlow: CommandFlow = {
   async handle(ctx) {
     const s = { ...(ctx.state as ReminderState) } as ReminderState;
     const parsed = await parseReminder(ctx.text, new Date().toISOString(), contextFor(ctx.history));
-    if (ctx.text && s.ask === "task" && !parsed.task) s.task = ctx.text;
-    if (parsed.task) s.task = parsed.task;
-    if (parsed.dueAtIso) s.dueAt = parsed.dueAtIso;
+    // The model is asked first. When it gives no answer, the time and the task are read from the words.
+    // The task never starts with "to" ("to buy biscuits" is saved as "buy biscuits").
+    const rawTask = parsed.task ?? taskFromWords(ctx.text);
+    const taskFromModel = rawTask ? rawTask.replace(/^tos+/i, "").trim() || null : null;
+    const dueFromModel = parsed.dueAtIso ?? dueFromWords(ctx.text, new Date());
+    if (ctx.text && s.ask === "task" && !taskFromModel) s.task = ctx.text;
+    if (taskFromModel) s.task = taskFromModel;
+    if (dueFromModel) s.dueAt = dueFromModel;
     s.ask = undefined;
 
     if (!s.task) {
