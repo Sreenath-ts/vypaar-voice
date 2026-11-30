@@ -1,3 +1,7 @@
+# One command starts the whole app: `docker compose up --build`, then open http://localhost:3000
+#
+# Works without a .env file. Add a .env (copy .env.example) to set your own Sarvam key and secrets.
+# Without SARVAM_API_KEY the app still starts and shows its main screen; voice features show a "key not set" message.
 services:
   db:
     image: pgvector/pgvector:pg16
@@ -8,7 +12,7 @@ services:
       POSTGRES_PASSWORD: vyapar_dev
       POSTGRES_DB: vyaparvoice
     ports:
-      # Host port 5433 avoids a local Windows PostgreSQL service on 5432.
+      # Host port 5433 avoids a local Windows PostgreSQL service on 5432 (for `npm run dev` on the host).
       - "5433:5432"
     volumes:
       - vyaparvoice-pgdata:/var/lib/postgresql/data
@@ -18,5 +22,28 @@ services:
       timeout: 3s
       retries: 10
 
+  app:
+    build: .
+    container_name: vyaparvoice-app
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      CLIENT_ORIGIN: http://localhost:3000
+      DATABASE_URL: postgresql://vyapar:vyapar_dev@db:5432/vyaparvoice?schema=public
+      # Development default only. Put a long random value in .env (at least 32 characters) for any real use.
+      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me-before-real-use-0123456789}
+    ports:
+      - "3000:3000"
+    volumes:
+      - modelcache:/app/server/.model-cache
+    depends_on:
+      db:
+        condition: service_healthy
+
 volumes:
   vyaparvoice-pgdata:
+  modelcache:

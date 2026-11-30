@@ -33,6 +33,8 @@ export function createApp() {
       status: ok ? "ok" : "degraded",
       service: "vyaparvoice-server",
       checks: { database, pgvector },
+      // Only whether a key is set, never the key itself. The app still runs without it; voice does not.
+      voice: { sarvamKeyConfigured: config.sarvam.apiKey.length > 0 },
     });
   });
 

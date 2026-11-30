@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, type PublicUser } from "./api";
+import { api, sarvamKeyConfigured, type PublicUser } from "./api";
 import Login from "./screens/Login";
 import LanguagePick from "./screens/LanguagePick";
 import Setup from "./screens/Setup";
@@ -16,6 +16,11 @@ export default function App() {
   const [stage, setStage] = useState<Stage>("loading");
   const [user, setUser] = useState<PublicUser | null>(null);
   const guide = useGuide();
+  const [keyMissing, setKeyMissing] = useState(false);
+
+  useEffect(() => {
+    sarvamKeyConfigured().then((ok) => setKeyMissing(!ok));
+  }, []);
 
   useEffect(() => {
     api
@@ -83,6 +88,11 @@ export default function App() {
 
       {stage === "home" && (
         <>
+          {keyMissing && (
+            <p role="alert" className="neon-card p-3 text-sm text-[var(--neon-magenta)]">
+              Voice is off: the Sarvam key is not set on the server. Add SARVAM_API_KEY to .env and restart the app.
+            </p>
+          )}
           <p className="text-center text-xs text-[var(--muted)]">{user?.phone}</p>
           <Helper language={user?.language ?? null} />
           <Activity />

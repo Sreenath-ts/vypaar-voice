@@ -38,6 +38,17 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   return data as T;
 }
 
+/** Whether the server has a Sarvam key. Unknown (server down) counts as set, so no false warning shows. */
+export async function sarvamKeyConfigured(): Promise<boolean> {
+  try {
+    const res = await fetch("/health", { credentials: "include" });
+    const data = (await res.json().catch(() => ({}))) as { voice?: { sarvamKeyConfigured?: boolean } };
+    return data.voice?.sarvamKeyConfigured !== false;
+  } catch {
+    return true;
+  }
+}
+
 export const api = {
   me: () => request<{ user: PublicUser }>("GET", "/api/auth/me"),
   login: (phone: string, pin: string) =>
