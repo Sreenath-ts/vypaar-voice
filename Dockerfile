@@ -7,10 +7,22 @@ COPY server/package.json server/
 COPY client/package.json client/
 RUN npm ci
 COPY . .
+# The wake word models are not in git. Fetch them from the official openWakeWord package in a throwaway
+# Python environment, so the image has them without anyone running the script by hand.
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends python3 python3-venv \
+  && python3 -m venv /opt/fetch \
+  && /opt/fetch/bin/python scripts/fetch_wake_models.py \
+  && rm -rf /opt/fetch \
+  && apt-get purge -y python3-venv python3 && apt-get autoremove -y \
+  && rm -rf /var/lib/apt/lists/*
 RUN npx prisma generate --schema server/prisma/schema.prisma && npm run build
 
 FROM node:22-bookworm-slim
 WORKDIR /app
+# Prisma's query engine needs OpenSSL at runtime; without it the database check fails.
+RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production
 ENV PORT=3000
 COPY --from=build /app /app

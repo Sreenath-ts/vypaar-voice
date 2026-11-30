@@ -140,6 +140,16 @@ Allow microphone access in the browser. Log in with a phone number and a PIN. Th
 
 ---
 
+## Run with Docker (one command)
+
+```powershell
+docker compose up --build
+```
+
+Then open http://localhost:3000. This starts the app and its database. You don't need a `.env` file to start: without one the app runs, shows its login screen, and shows a "Voice is off" message until a Sarvam key is set. To add the key, copy `.env.example` to `.env`, fill it in, and run the command again.
+
+The wake word models are not stored in git. The Docker build downloads them from the official openWakeWord package, so the image has them without the manual step in setup.
+
 ## Scripts
 
 Run from the project root unless noted.
