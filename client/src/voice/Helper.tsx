@@ -19,7 +19,8 @@ const MIN_CONFIDENCE = 0.5;
 type VState = "off" | "loading" | "listening" | "awake" | "recording" | "thinking" | "speaking" | "sleeping";
 
 // The wake phrase as transcribed in Latin, Malayalam and Hindi script (a text filter, not the detector).
-const WAKE_PHRASE_WORDS = /\b(hey|hello)?\s*jarvis\b|(ഹേ\s*)?ജാർവിസ്|(हे\s*)?जार्विस/giu;
+// Spellings of the wake phrase the recogniser writes: "Jarvis", "Jervis", "Jarves", "ജാർവിസ്", "ജാർവീസ്", "जार्विस".
+const WAKE_PHRASE_WORDS = /\b(hey|hello|hi)?\s*j[a-z]*r[a-z]*s\b|(ഹേ\s*)?ജ[ാർ]*വ[ീി]?സ്|(ഹേ\s*)?ജർവി?സ്|(हे\s*)?जा?र्?विस/giu;
 
 export default function Helper({ language }: { language: Lang | null }) {
   const lang: Lang = language ?? "en";

@@ -4,7 +4,12 @@ import { DEFAULT_LOW_STOCK, type BaseUnit } from "./units.js";
 
 export type NewProduct = {
   name: string;
+  /** The measure (litre for a bottle). With countUnit, unit is the measure and stock is counted in countUnit. */
   unit: string;
+  /** How the shop counts this product (piece). Empty means the same as unit. */
+  countUnit?: string;
+  /** How much of unit one counted unit holds (1 for a 1 litre bottle). */
+  packSize?: number;
   pricePaise: number;
   costPaise?: number;
   stock?: number;
@@ -21,11 +26,13 @@ export async function addProducts(userId: string, items: NewProduct[]) {
           userId,
           name: item.name,
           unit: item.unit,
+          countUnit: item.countUnit ?? null,
+          packSize: new Prisma.Decimal(item.packSize ?? 1),
           pricePaise: item.pricePaise,
           costPaise: item.costPaise ?? null,
           stock: new Prisma.Decimal(item.stock ?? 0),
           // Low-stock warning by unit: below 5 pieces, 2 kg, or 2 litres.
-          lowStockThreshold: new Prisma.Decimal(DEFAULT_LOW_STOCK[item.unit as BaseUnit] ?? 3),
+          lowStockThreshold: new Prisma.Decimal(DEFAULT_LOW_STOCK[(item.countUnit ?? item.unit) as BaseUnit] ?? 3),
           aliases: item.aliases ?? [],
         },
       });

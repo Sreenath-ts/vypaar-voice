@@ -36,3 +36,11 @@ describe("best guesses after repeated misheard speech", () => {
     expect(bestStartGuesses("", 3)).toHaveLength(3);
   });
 });
+
+describe("digits are speech", () => {
+  it("a spoken price or quantity is not called noise", () => {
+    expect(isTooNoisy(estimateConfidence("100", "ml"))).toBe(false);
+    expect(isTooNoisy(estimateConfidence("5", "en"))).toBe(false);
+    expect(isTooNoisy(estimateConfidence("", "ml"))).toBe(true);
+  });
+});

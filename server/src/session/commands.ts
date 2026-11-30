@@ -43,7 +43,7 @@ export const ABORT_WORDS = [
 ];
 /** Short agreement, used for read-backs and "Are we done?". */
 // "ok" is the confirmation word the app asks for. It counts only when Helper has just asked a question.
-export const YES_WORDS = ["ok", "okay", "yes", "haan", "ha", "ji", "aama", "athe", "യെസ്", "ഹാ", "ജി", "हाँ", "ഓക്കേ", "ഓക്കെ", "ഓകെ", "ഒകെ"];
+export const YES_WORDS = ["ok", "okay", "yes", "haan", "ha", "ji", "aama", "athe", "യെസ്", "ഹാ", "ജി", "हाँ", "ഓക്കേ", "ഓക്കെ", "ഓകെ", "ഒകെ", "അതെ", "അതേ", "ഉവ്വ്", "തുടരണം", "തുടരൂ", "തുടരട്ടെ", "വേണം"];
 
 /** Asks for the list of commands and how to use them. */
 export const HELP_WORDS = ["help", "madad", "sahayam", "സഹായം", "मदद", "how to use"];
@@ -72,6 +72,8 @@ export function containsWord(text: string, words: string[]): string | null {
 export function matchStartFuzzy(text: string, minScore = config.session.startFuzzyMin): StartMatch | null {
   const tokens = normalize(text).split(" ").filter(Boolean);
   if (tokens.length === 0) return null;
+  // "പുതിയ" then any spelling of "ബിൽ" (ബില്ല്, ബില്ലഡ്കു, ബിൽ...): the recogniser writes it many ways.
+  if (tokens.some((t, i) => t === "പുതിയ" && isBillWord(tokens[i + 1]))) return { command: "BILLING", score: 0.9, via: "fuzzy" };
   let best: StartMatch | null = null;
 
   for (const command of START_COMMANDS) {
@@ -96,10 +98,20 @@ export function matchStartFuzzy(text: string, minScore = config.session.startFuz
  * The words in a start utterance that are not the start phrase itself. "Remind me to add oil stock"
  * leaves "to add oil stock"; "Let's add new product" leaves "". Works on the matched window of words.
  */
+/** A word that is the Malayalam "bill" however it is spelled. */
+function isBillWord(word: string | undefined): boolean {
+  return !!word && (word.startsWith("ബില്") || word.startsWith("ബിൽ"));
+}
+
 export function remainderAfterStart(text: string): string {
   const tokens = normalize(text).split(" ").filter(Boolean);
   const match = matchStartFuzzy(text);
   if (!match) return tokens.join(" ");
+  // The Malayalam bill rule: the start words are the "പുതിയ" and the bill word, anything after them is the rest.
+  if (match.via === "fuzzy" && match.command === "BILLING" && match.score === 0.9) {
+    const at = tokens.findIndex((t, i) => t === "പുതിയ" && isBillWord(tokens[i + 1]));
+    if (at >= 0) return [...tokens.slice(0, at), ...tokens.slice(at + 2)].join(" ");
+  }
   let best: { start: number; end: number; score: number } | null = null;
   for (const phrase of START_PHRASES[match.command]) {
     const p = normalize(phrase);

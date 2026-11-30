@@ -177,12 +177,9 @@ describe("3. billing", () => {
     const start = await handleTurn(shop, "New bill, take note");
     expect(start.reply).toBe("Okay. Tell me the details.");
 
-    // Dairy Milk has 2 left, so the bill asks to continue before it adds the line.
+    // Dairy Milk has 2 left: the sale goes ahead without a question. The low stock is reminded at the end.
     const items = await handleTurn(shop, "Sugar 1 kg, biscuit 3 packet, Milma 2 packet, Dairy Milk 2 piece.");
-    expect(items.reply).toBe("Only 0 pieces left of Dairy Milk. Continue?");
-
-    const total = await handleTurn(shop, "yes");
-    expect(total.reply).toBe("Total 166 rupees.");
+    expect(items.reply).toBe("Total 166 rupees.");
 
     const question = await handleTurn(shop, "3 biscuit ethra?");
     expect(question.reply).toBe("30 rupees.");
@@ -190,8 +187,9 @@ describe("3. billing", () => {
     const override = await handleTurn(shop, "Make it 160.");
     expect(override.reply).toBe("Bill 160 rupees, discount 6. Say OK to save, or cancel.");
 
+    // Saved, and the low stock is reminded after the save.
     const saved = await handleTurn(shop, "done");
-    expect(saved.reply).toBe("Done. Saved.");
+    expect(saved.reply).toBe("Done. Saved. Stock is low now: Dairy Milk finished. Please reorder.");
 
     const bill = await prisma.bill.findFirstOrThrow({ where: { userId: shop }, orderBy: { createdAt: "desc" } });
     expect(bill.subtotalPaise).toBe(16600);

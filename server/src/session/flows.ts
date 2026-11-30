@@ -1,9 +1,9 @@
 ﻿import { prisma } from "../db.js";
-import { matchProduct, normalize, type Matchable, type MatchResult } from "../data/matching.js";
+import { matchProduct, normalize, similarity, type Matchable, type MatchResult } from "../data/matching.js";
 import { addProducts, updateProduct } from "../data/inventory.js";
 import { confirmBill } from "../data/billing.js";
 import {
-  convertToBase,
+  toCountUnits,
   formatINR,
   formatQuantity,
   priceToPaise,
@@ -11,11 +11,12 @@ import {
   type BaseUnit,
 } from "../data/units.js";
 import type { Lang } from "../voice/phrases.js";
-import { containsWord, CHANGE_WORDS, SAME_AS_LAST_WORDS, YES_WORDS, type StartCommand } from "./commands.js";
-import { OVERRIDE_WORDS, QUESTION_WORDS, parseNumber } from "./numbers.js";
-import { readSlots, type Slots } from "./slots.js";
+import { containsWord, ABORT_WORDS, COMPLETE_WORDS, CHANGE_WORDS, SAME_AS_LAST_WORDS, YES_WORDS, matchStartFuzzy, type StartCommand } from "./commands.js";
+import { OVERRIDE_WORDS, QUESTION_WORDS, numberWord, parseNumber } from "./numbers.js";
+import { correctionOf, nameFromWords, readPack, readSlots, type Slots } from "./slots.js";
+import { contextFor, type ConvoTurn } from "./context.js";
 import { extractUpdate, inventoryIntent, parseReminder, resolveProduct, understandItems } from "./llm.js";
-import { say, quantityText } from "./flowText.js";
+import { say, quantityText, unitWord } from "./flowText.js";
 import { msg } from "./messages.js";
 import { formatWhen, istStartOfDay, istStartOfMonth } from "./time.js";
 
@@ -33,6 +34,8 @@ export type FlowCtx = {
   text: string;
   state: FlowState;
   memory: unknown;
+  /** The earlier turns of this command (oldest first), so replies can refer back to them. */
+  history: ConvoTurn[];
 };
 
 export type FlowOutput = {
@@ -58,13 +61,22 @@ export interface CommandFlow {
   readOnly?: boolean;
   /** The one-line memory of this session, written from the saved data (never from a model's guess). */
   memoryLine(state: FlowState, outcome: "COMPLETED" | "ABORTED"): string | null;
+  /** True when a plain "ok" finishes the command (a bill: "ok" after the total reads the bill back, the next "ok" saves). */
+  yesFinishes?: boolean;
+  /** Extra words said after a successful save (a low stock reminder). Null when there is nothing to add. */
+  afterSave?(state: FlowState, lang: Lang): string | null;
 }
 
 type Product = {
   id: string;
   name: string;
   aliases: string[];
+  /** The unit stock is counted in (piece for a bottle sold by the litre). */
   unit: BaseUnit;
+  /** The measure the product is sold by (litre). Equal to unit when there is no pack. */
+  measureUnit: BaseUnit;
+  /** How much of measureUnit one counted unit holds. */
+  packSize: number;
   pricePaise: number;
   stock: number;
   lowStockThreshold: number;
@@ -76,7 +88,9 @@ async function loadProducts(userId: string): Promise<Product[]> {
   const rows = await prisma.product.findMany({ where: { userId } });
   return rows.map((p) => ({
     ...p,
-    unit: p.unit as BaseUnit,
+    unit: (p.countUnit ?? p.unit) as BaseUnit,
+    measureUnit: p.unit as BaseUnit,
+    packSize: Number(p.packSize),
     stock: Number(p.stock),
     lowStockThreshold: Number(p.lowStockThreshold),
   }));
@@ -90,10 +104,10 @@ function lookup(query: string, items: Matchable[]): MatchResult {
  * Product lookup for the shop's catalogue: spelling and aliases first. If nothing matches, the model
  * picks from the shop's own product names (accents and other words for the same thing).
  */
-async function lookupProduct(query: string, items: Matchable[]): Promise<MatchResult> {
+async function lookupProduct(query: string, items: Matchable[], context = ""): Promise<MatchResult> {
   const exact = matchProduct(query, items);
   if (exact.kind !== "none") return exact;
-  const name = await resolveProduct(query, items.map((i) => i.name));
+  const name = await resolveProduct(query, items.map((i) => i.name), context);
   const item = name ? items.find((i) => i.name === name) : undefined;
   return item ? { kind: "match", productId: item.id, score: 0.9 } : exact;
 }
@@ -115,7 +129,7 @@ const REMOVE_WORDS = ["remove", "delete", "hatao", "hata", "ഒഴിവാക�
 const LAST_WORDS = ["last", "akhri", "avasaanam", "അവസാന", "आखिरी"];
 const LOW_WORDS = ["low", "kam", "kuranja", "കുറഞ്ഞ", "കുറവ്", "कम", "less", "finish", "khatam"];
 const TODAY_WORDS = ["today", "aaj", "innu", "ഇന്ന്", "आज"];
-const PRICE_WORDS = ["price", "rate", "daam", "vila", "വില", "दाम", "kitne", "kitna", "ethra", "cost"];
+const PRICE_WORDS = ["price", "rate", "daam", "vila", "വില", "दाम", "kitne", "kitna", "ethra", "cost", "പീസിന്", "ഒന്നിന്", "per piece"];
 
 function mentionsAny(text: string, words: string[]): boolean {
   return containsWord(text, words) !== null;
@@ -125,7 +139,15 @@ function mentionsAny(text: string, words: string[]): boolean {
 // 1. Add product
 // ---------------------------------------------------------------------------
 
-type AddItem = { name: string; unit?: BaseUnit; quantity?: number; pricePaise?: number; totalRupees?: number };
+type AddItem = {
+  name: string;
+  unit?: BaseUnit;
+  quantity?: number;
+  pricePaise?: number;
+  totalRupees?: number;
+  /** "1 litre" per counted unit, when the shopkeeper said both (1 litre, 5 piece). */
+  measure?: { unit: BaseUnit; size: number };
+};
 type AddState = { items: AddItem[]; ask?: { index: number; field: "unit" | "quantity" | "price" } };
 type AddField = "unit" | "quantity" | "price";
 type ModelItem = { quantity?: number | null; unit?: string | null; price?: number | null };
@@ -192,7 +214,11 @@ function missingField(item: AddItem): "unit" | "quantity" | "price" | null {
 }
 
 function addItemText(i: AddItem, lang: Lang): string {
-  return say.addItemLine(i.name, quantityText(i.quantity ?? 0, i.unit ?? "piece", lang), formatINR(i.pricePaise ?? 0), lang);
+  const word = i.measure ? unitWord(i.measure.unit, lang) : "";
+  const packNote = i.measure
+    ? lang === "ml" ? ` (ഒന്നിന് ${i.measure.size} ${word})` : lang === "hi" ? ` (har ek ${i.measure.size} ${word})` : ` (${i.measure.size} ${word} each)`
+    : "";
+  return say.addItemLine(i.name, quantityText(i.quantity ?? 0, i.unit ?? "piece", lang) + packNote, formatINR(i.pricePaise ?? 0), lang);
 }
 
 const addFlow: CommandFlow = {
@@ -208,11 +234,22 @@ const addFlow: CommandFlow = {
     const s: AddState = { ...prior, items: prior.items ?? [] };
     const products = await loadProducts(ctx.userId);
 
+    // A correction ("ഉരുളക്കിഴങ്ങ് കുരുവിളക്കിഴങ്ങല്ല"): the name Helper got wrong is replaced by the right one.
+    const fix = correctionOf(ctx.text);
+    if (fix && s.items.length > 0) {
+      const wrong = s.items.find((i) => similarity(normalize(i.name), fix.rejected) >= 0.7);
+      if (wrong) {
+        wrong.name = titleCase(fix.accepted);
+        return readyOrAsk(s, ctx.lang);
+      }
+    }
+
     // A reply that names a different product ("Onion 2 kg") is new items, not the answer to the question.
     const askedItem = s.ask ? s.items[s.ask.index] : undefined;
-    const u0 = askedItem ? await understandItems(ctx.text, ctx.lang) : null;
+    const u0 = askedItem ? await understandItems(ctx.text, ctx.lang, contextFor(ctx.history)) : null;
     const otherItems = (u0?.items ?? []).filter(
-      (i) => i.name && askedItem && normalize(i.name) !== normalize(askedItem.name),
+      // A name is a product only if it has letters and is not a unit: a bare "50" or "kg" answers Helper's question, it is not a new item.
+      (i) => i.name && /\p{L}/u.test(i.name) && !unitAlias(i.name) && askedItem && normalize(i.name) !== normalize(askedItem.name),
     );
     if (s.ask && otherItems.length > 0) s.ask = undefined;
 
@@ -234,7 +271,7 @@ const addFlow: CommandFlow = {
       if (!removed) return { reply: say.nothingToRemove(ctx.lang), state: s };
       return readyOrAsk(s, ctx.lang, say.removed(removed.name, ctx.lang));
     } else {
-      const u = u0 ?? (await understandItems(ctx.text, ctx.lang));
+      const u = u0 ?? (await understandItems(ctx.text, ctx.lang, contextFor(ctx.history)));
       let note: string | undefined;
       for (const it of u?.items ?? []) {
         if (!it.name) continue;
@@ -251,7 +288,7 @@ const addFlow: CommandFlow = {
           }
           continue;
         }
-        const clash = await lookupProduct(it.name, products);
+        const clash = await lookupProduct(it.name, products, contextFor(ctx.history));
         if (clash.kind === "match") {
           note = say.addExists(it.name, ctx.lang);
           continue;
@@ -259,9 +296,34 @@ const addFlow: CommandFlow = {
         const item: AddItem = { name: titleCase(it.name), unit: alias?.base, quantity };
         // With one item in the sentence, the words fill in whatever the model missed (the price basis too).
         const single = (u?.items ?? []).filter((x) => x.name).length === 1;
+        const pack = readPack(ctx.text);
+        if (pack && single) {
+          item.unit = pack.count.unit;
+          item.quantity = pack.count.quantity;
+          item.measure = pack.measure;
+        }
         const reason = applySlots(item, single ? readSlots(ctx.text) : {}, it);
         if (reason) note = say.badPrice(reason, it.name, ctx.lang);
         s.items.push(item);
+      }
+      // The model gave no product (or failed): read the name and the numbers from the words themselves.
+      if ((u?.items ?? []).filter((i) => i.name).length === 0) {
+        const local = readSlots(ctx.text);
+        const name = nameFromWords(ctx.text);
+        // A name said on its own (the first step) is taken too; a yes, done or cancel word never is.
+        const isCommandWord = containsWord(ctx.text, [...YES_WORDS, ...COMPLETE_WORDS, ...ABORT_WORDS]) !== null;
+        if (name && !isCommandWord && (local.quantity !== undefined || local.price !== undefined || local.unit || s.items.length === 0)) {
+          const item: AddItem = { name: titleCase(name) };
+          const pack = readPack(ctx.text);
+          if (pack) {
+            item.unit = pack.count.unit;
+            item.quantity = pack.count.quantity;
+            item.measure = pack.measure;
+          }
+          const reason = applySlots(item, local);
+          if (reason) note = say.badPrice(reason, item.name, ctx.lang);
+          s.items.push(item);
+        }
       }
       if (note && s.items.length === 0) return { reply: note, state: s };
       if (note) return readyOrAsk(s, ctx.lang, note);
@@ -286,7 +348,10 @@ const addFlow: CommandFlow = {
       userId,
       items.map((i) => ({
         name: i.name,
-        unit: i.unit!,
+        // A bottle sold by the litre and counted in pieces is stored as the measure, with the counting unit and pack size.
+        unit: i.measure?.unit ?? i.unit!,
+        countUnit: i.measure ? i.unit! : undefined,
+        packSize: i.measure?.size,
         pricePaise: i.pricePaise!,
         stock: i.quantity!,
       })),
@@ -339,10 +404,18 @@ type UpdateState = {
   ask?: { options: { id: string; name: string }[]; pricePaise: number | null; stock: number | null; stockUnit: string | null };
 };
 
-function updateText(c: UpdateChange): string {
+/** The words of an update read-back in each language. Malayalam and Hindi never use English connecting words. */
+const UPDATE_WORDS: Record<Lang, { price: (a: string, b: string) => string; stock: (a: string, b: string) => string }> = {
+  en: { price: (a, b) => `price ${a} to ${b} rupees`, stock: (a, b) => `stock ${a} to ${b}` },
+  hi: { price: (a, b) => `दाम ${a} से ${b} रुपये`, stock: (a, b) => `स्टॉक ${a} से ${b}` },
+  ml: { price: (a, b) => `വില ${a}-ൽ നിന്ന് ${b} രൂപ`, stock: (a, b) => `സ്റ്റോക്ക് ${a}-ൽ നിന്ന് ${b}` },
+};
+
+function updateText(c: UpdateChange, lang: Lang): string {
+  const words = UPDATE_WORDS[lang];
   const parts: string[] = [];
-  if (c.newPricePaise !== undefined) parts.push(`price ${formatINR(c.oldPricePaise)} to ${formatINR(c.newPricePaise)} rupees`);
-  if (c.newStock !== undefined) parts.push(`stock ${formatQuantity(c.oldStock, c.unit)} to ${formatQuantity(c.newStock, c.unit)}`);
+  if (c.newPricePaise !== undefined) parts.push(words.price(formatINR(c.oldPricePaise), formatINR(c.newPricePaise)));
+  if (c.newStock !== undefined) parts.push(words.stock(quantityText(c.oldStock, c.unit, lang), quantityText(c.newStock, c.unit, lang)));
   return `${c.name}: ${parts.join(", ")}`;
 }
 
@@ -360,7 +433,7 @@ function addUpdateChange(
   let newStock: number | undefined;
   if (stock !== null) {
     if (!stockUnit) return { reply: say.askStockUnit(product.name, product.unit, lang), state: s };
-    const converted = convertToBase(stock, stockUnit, product.unit);
+    const converted = toCountUnits(stock, stockUnit, product);
     if (converted === null) return { reply: say.unitMismatch(product.name, product.unit, lang), state: s };
     newStock = converted;
   }
@@ -375,7 +448,7 @@ function addUpdateChange(
   if (pricePaise !== null) change.newPricePaise = pricePaise;
   if (newStock !== undefined) change.newStock = newStock;
   if (!existing) s.changes.push(change);
-  return { reply: say.updateReadBack(s.changes.map(updateText).join("; "), lang), state: s, askingConfirm: true };
+  return { reply: say.updateReadBack(s.changes.map((c) => updateText(c, lang)).join("; "), lang), state: s, askingConfirm: true };
 }
 
 const updateFlow: CommandFlow = {
@@ -402,7 +475,7 @@ const updateFlow: CommandFlow = {
       return addUpdateChange(s, products, pick.productId, ask.pricePaise, ask.stock, ask.stockUnit, ctx.lang);
     }
 
-    const fields = await extractUpdate(ctx.text);
+    const fields = await extractUpdate(ctx.text, contextFor(ctx.history));
     if (!fields.name) return { reply: msg("unknown", ctx.lang), state: s };
     if (fields.priceRupees === null && fields.stock === null) return { reply: msg("unknown", ctx.lang), state: s };
     let pricePaise: number | null = null;
@@ -411,7 +484,7 @@ const updateFlow: CommandFlow = {
       if (!priced.ok) return { reply: priced.reason, state: s };
       pricePaise = priced.paise;
     }
-    const hit = await lookupProduct(fields.name, products);
+    const hit = await lookupProduct(fields.name, products, contextFor(ctx.history));
     if (hit.kind === "none") return { reply: say.notInStock(ctx.lang), state: s };
     if (hit.kind === "candidates") {
       const options = hit.candidates.map((c) => ({ id: c.productId, name: byId(products, c.productId)!.name }));
@@ -424,7 +497,7 @@ const updateFlow: CommandFlow = {
   readBack(state, lang) {
     const s = state as UpdateState;
     if (!s.changes || s.changes.length === 0 || s.ask) return null;
-    return say.updateReadBack(s.changes.map(updateText).join("; "), lang);
+    return say.updateReadBack(s.changes.map((c) => updateText(c, lang)).join("; "), lang);
   },
 
   async commit({ userId, state }) {
@@ -442,7 +515,7 @@ const updateFlow: CommandFlow = {
   memoryLine(state, outcome) {
     const changes = (state as Partial<UpdateState>).changes ?? [];
     if (changes.length === 0) return null;
-    const list = changes.map(updateText).join("; ");
+    const list = changes.map((c) => updateText(c, "en")).join("; ");
     return outcome === "COMPLETED" ? `Updated ${list}` : `Cancelled update: ${list}`;
   },
 };
@@ -456,7 +529,13 @@ type BillAsk =
   | { type: "choose"; quantity: number; options: { id: string; name: string }[] }
   | { type: "lowStock"; productId: string; name: string; unit: BaseUnit; addQty: number; left: number; replace: boolean }
   | { type: "unknown"; name: string };
-type BillState = { lines: BillLine[]; ask?: BillAsk; overridePaise?: number };
+type BillState = {
+  lines: BillLine[];
+  ask?: BillAsk;
+  overridePaise?: number;
+  /** Products that will be low after this sale. Reminded after the bill is saved, never as a question. */
+  lowWarnings?: { productId: string; name: string; left: number; unit: BaseUnit }[];
+};
 
 function billTotals(s: BillState) {
   const subtotal = s.lines.reduce((sum, l) => sum + Math.round(l.quantity * l.unitPricePaise), 0);
@@ -470,7 +549,42 @@ function billLinesText(lines: BillLine[]): string {
 
 const YES = (text: string) => containsWord(text, YES_WORDS) !== null;
 
+/** The amount said beside a product's name ("ബിസ്ക്കറ്റ് 1", "2 biscuit"), or null when there is none. */
+function numberNextTo(text: string, name: string): number | null {
+  const tokens = normalize(text).split(" ").filter(Boolean);
+  const first = normalize(name).split(" ")[0] ?? "";
+  const at = tokens.findIndex((t) => t === first || (first.length > 2 && similarity(t, first) >= 0.8));
+  if (at < 0) return null;
+  const numberOf = (t: string | undefined): number | null => {
+    if (!t) return null;
+    if (/^\d+(\.\d+)?$/.test(t)) return Number(t);
+    return numberWord(t) ?? null;
+  };
+  return numberOf(tokens[at + 1]) ?? numberOf(tokens[at + 2]) ?? numberOf(tokens[at - 1]);
+}
+
+/** Every product whose name, alias or near spelling appears in the sentence. */
+function productsNamedIn(text: string, products: Product[]): Product[] {
+  const padded = ` ${normalize(text)} `;
+  const tokens = normalize(text).split(" ").filter(Boolean);
+  return products.filter((p) =>
+    [p.name, ...p.aliases].some((name) => {
+      const n = normalize(name);
+      if (!n) return false;
+      if (padded.includes(` ${n} `)) return true;
+      const words = n.split(" ").length;
+      for (let len = Math.max(1, words - 1); len <= words + 1; len++) {
+        for (let i = 0; i + len <= tokens.length; i++) {
+          if (similarity(tokens.slice(i, i + len).join(" "), n) >= 0.8) return true;
+        }
+      }
+      return false;
+    }),
+  );
+}
+
 const billingFlow: CommandFlow = {
+  yesFinishes: true,
   confirmWords: [],
 
   async start(ctx) {
@@ -491,8 +605,11 @@ const billingFlow: CommandFlow = {
         if (YES(ctx.text)) {
           const reply = addLine(s, products, ask.productId, ask.addQty, ctx.lang, { skipLowStockCheck: true, replace: ask.replace });
           if (reply) return { reply, state: s };
+          return billingReply(s, ctx.lang);
         }
-        return billingReply(s, ctx.lang);
+        // Not a yes: ask again and keep the question open. An unclear answer must not drop the bill's question.
+        s.ask = ask;
+        return { reply: lowStockPrompt(s, ctx.lang), state: s };
       }
       if (ask.type === "unknown") {
         return { reply: YES(ctx.text) ? say.addFirst(ctx.lang) : billingReply(s, ctx.lang).reply, state: s };
@@ -539,10 +656,10 @@ const billingFlow: CommandFlow = {
 
     // "3 biscuit ethra?" asks a price; it does not change the bill.
     if (QUESTION_WORDS.some((w) => lower.includes(w))) {
-      const u = await understandItems(ctx.text, ctx.lang);
+      const u = await understandItems(ctx.text, ctx.lang, contextFor(ctx.history));
       const first = u?.items.find((i) => i.name);
       if (!first) return { reply: msg("unknown", ctx.lang), state: s };
-      const hit = await lookupProduct(first.name, products);
+      const hit = await lookupProduct(first.name, products, contextFor(ctx.history));
       if (hit.kind !== "match") return { reply: say.notInStock(ctx.lang), state: s };
       const product = byId(products, hit.productId)!;
       const qty = first.quantity ?? 1;
@@ -565,10 +682,23 @@ const billingFlow: CommandFlow = {
     }
 
     const replace = mentionsAny(ctx.text, CHANGE_WORDS);
-    const u = await understandItems(ctx.text, ctx.lang);
-    for (const it of u?.items ?? []) {
+    const u = await understandItems(ctx.text, ctx.lang, contextFor(ctx.history));
+    // The model gave no item (it failed, or the sentence is short): read the product and the amount from the words.
+    let items = (u?.items ?? []).filter((i) => i.name);
+    if (items.length === 0) {
+      const named = productNamed(ctx.text, products) ?? productNearby(ctx.text, products);
+      if (named) {
+        const local = readSlots(ctx.text);
+        items = [{ name: named.name, quantity: local.quantity ?? 1, unit: local.unit?.base ?? null, price: null }];
+      } else if (readSlots(ctx.text).quantity !== undefined) {
+        // An amount with no product we know: say so, rather than go silent.
+        return { reply: say.notInStock(ctx.lang), state: s };
+      }
+    }
+    const coveredIds = new Set<string>();
+    for (const it of items) {
       if (!it.name) continue;
-      const hit = await lookupProduct(it.name, products);
+      const hit = await lookupProduct(it.name, products, contextFor(ctx.history));
       if (hit.kind === "none") {
         s.ask = { type: "unknown", name: it.name };
         return { reply: say.notInStock(ctx.lang), state: s };
@@ -579,16 +709,28 @@ const billingFlow: CommandFlow = {
         return { reply: say.choose(options[0]!.name, options[1]?.name ?? "", ctx.lang), state: s };
       }
       const product = byId(products, hit.productId)!;
+      coveredIds.add(product.id);
       // The amount must be in the product's own unit. A missing unit means the product's unit.
       let qty = it.quantity ?? 1;
       if (it.unit) {
-        const converted = convertToBase(qty, it.unit, product.unit);
+        const converted = toCountUnits(qty, it.unit, product);
         if (converted === null) return { reply: say.unitMismatch(product.name, product.unit, ctx.lang), state: s };
         qty = converted;
       }
       const reply = addLine(s, products, product.id, qty, ctx.lang, { replace });
       if (reply) return { reply, state: s };
       if (s.ask) return { reply: lowStockPrompt(s, ctx.lang), state: s };
+    }
+    // Every product named in the sentence goes into the bill. One the bill did not match is billed with the amount
+    // said beside its name ("ബിസ്ക്കറ്റ് 1"); with no amount, the shopkeeper is asked for it. Nothing is dropped.
+    for (const p of productsNamedIn(ctx.text, products)) {
+      if (coveredIds.has(p.id)) continue;
+      const n = numberNextTo(ctx.text, p.name);
+      if (n === null) return { reply: say.billAskQty(p.name, ctx.lang), state: s };
+      const reply = addLine(s, products, p.id, n, ctx.lang);
+      if (reply) return { reply, state: s };
+      if (s.ask) return { reply: lowStockPrompt(s, ctx.lang), state: s };
+      coveredIds.add(p.id);
     }
     return billingReply(s, ctx.lang);
   },
@@ -598,6 +740,16 @@ const billingFlow: CommandFlow = {
     if (!s.lines || s.lines.length === 0 || s.ask) return null;
     const t = billTotals(s as BillState);
     return say.billConfirm(formatINR(t.total), formatINR(t.discount), lang);
+  },
+
+  afterSave(state, lang) {
+    const warnings = (state as Partial<BillState>).lowWarnings ?? [];
+    if (warnings.length === 0) return null;
+    const finished = { en: "finished", hi: "khatam", ml: "തീർന്നു" }[lang];
+    const list = warnings
+      .map((w) => (w.left <= 0 ? `${w.name} ${finished}` : `${w.name} ${formatQuantity(w.left, w.unit)}`))
+      .join(", ");
+    return say.lowAfterSave(list, lang);
   },
 
   async commit({ userId, state }) {
@@ -660,13 +812,15 @@ function addLine(
     unitPricePaise: product.pricePaise,
   };
   const left = product.stock - total;
-  if (!opts.skipLowStockCheck && left <= product.lowStockThreshold) {
-    // Not added yet: the shopkeeper says OK to continue first.
-    s.ask = { type: "lowStock", productId, name: product.name, unit: product.unit, addQty: quantity, left, replace: !!opts.replace };
-    return null;
-  }
+  // Enough stock: the sale goes ahead. A low stock left is reminded after the bill is saved.
   line.quantity = total;
   if (!existing) s.lines.push(line);
+  if (left <= product.lowStockThreshold) {
+    s.lowWarnings = [
+      ...(s.lowWarnings ?? []).filter((w) => w.productId !== productId),
+      { productId, name: product.name, left, unit: product.unit },
+    ];
+  }
   return null;
 }
 
@@ -687,7 +841,7 @@ type SalesPeriod = "today" | "two_weeks" | "month";
 
 function salesRequest(text: string): { period: SalesPeriod; profit: boolean } {
   const t = normalize(text);
-  const profit = /profit|munafa|laabh|labh|ലാഭ|മുനാഫ|लाभ|मुनाफ़|sabse|ettavum/.test(t);
+  const profit = /profit|munafa|laabh|labh|ലാഭ|മുനാഫ|लाभ|मुनाफ|sabse|सबसे|ettavum/.test(t);
   let period: SalesPeriod = "today";
   if (/two week|2 week|do hafte|randu aazhcha|aazhcha|ആഴ്ച|हफ्ते/.test(t)) period = "two_weeks";
   else if (/month|mahine|maasam|മാസ|महीने/.test(t)) period = "month";
@@ -734,13 +888,15 @@ const salesFlow: CommandFlow = {
         if (!best || value > best.profit) best = { name: p.name, profit: value, costKnown };
       }
       if (!best) return { reply: say.profitNone(ctx.lang), state: { ...ctx.state, lastSummary: "Checked most profitable item: no sales" } };
-      const line = best.costKnown
-        ? `${best.name}: Rs ${formatINR(best.profit)} profit`
-        : `${best.name}: Rs ${formatINR(best.profit)} sales (cost not entered)`;
+      // Profit is known only when the cost is entered; otherwise the honest answer is the most sold.
+      const amount = formatINR(best.profit);
       return {
-        reply: say.profitItem(best.name, formatINR(best.profit), ctx.lang),
-        state: { ...ctx.state, lastSummary: `Checked most profitable item: ${best.name}` },
-        card: { title: "Most profitable", lines: [line] },
+        reply: best.costKnown ? say.profitItem(best.name, amount, ctx.lang) : say.mostSold(best.name, amount, ctx.lang),
+        state: { ...ctx.state, lastSummary: `Checked ${best.costKnown ? "most profitable" : "most sold"} item: ${best.name}` },
+        card: {
+          title: best.costKnown ? say.profitTitle(ctx.lang) : say.mostSoldTitle(ctx.lang),
+          lines: [best.costKnown ? say.profitLine(best.name, amount, ctx.lang) : say.soldLine(best.name, amount, ctx.lang)],
+        },
       };
     }
 
@@ -750,11 +906,11 @@ const salesFlow: CommandFlow = {
       .slice(0, 5)
       .map(([id, agg]) => {
         const p = byId(products, id);
-        return `${p?.name ?? "Item"}: ${formatQuantity(agg.qty, p?.unit ?? "piece")} sold, Rs ${formatINR(agg.revenue)}`;
+        return say.salesLine(p?.name ?? "Item", quantityText(agg.qty, p?.unit ?? "piece", ctx.lang), formatINR(agg.revenue), ctx.lang);
       });
     const reply = bills.length === 0 ? say.salesNone(label, ctx.lang) : say.salesSummary(label, bills.length, formatINR(total), ctx.lang);
     const lastSummary = bills.length === 0 ? `Checked ${period} sales: none` : `Checked ${period} sales: ${bills.length} bills, Rs ${formatINR(total)}`;
-    return { reply, state: { ...ctx.state, lastSummary }, card: { title: label, lines: top.length ? top : ["No sales"] } };
+    return { reply, state: { ...ctx.state, lastSummary }, card: { title: label, lines: top.length ? top : [say.noSalesLine(ctx.lang)] } };
   },
 
   readBack: () => null,
@@ -783,7 +939,7 @@ const reminderFlow: CommandFlow = {
 
   async handle(ctx) {
     const s = { ...(ctx.state as ReminderState) } as ReminderState;
-    const parsed = await parseReminder(ctx.text, new Date().toISOString());
+    const parsed = await parseReminder(ctx.text, new Date().toISOString(), contextFor(ctx.history));
     if (ctx.text && s.ask === "task" && !parsed.task) s.task = ctx.text;
     if (parsed.task) s.task = parsed.task;
     if (parsed.dueAtIso) s.dueAt = parsed.dueAtIso;
@@ -810,9 +966,12 @@ const reminderFlow: CommandFlow = {
   async commit({ userId, state }) {
     const s = state as ReminderState;
     if (!s.task || !s.dueAt) throw new Error("Reminder incomplete");
-    await prisma.reminder.create({
-      data: { userId, text: s.task, dueAt: new Date(s.dueAt) },
+    // The same reminder said twice is saved once.
+    const dueAt = new Date(s.dueAt);
+    const same = await prisma.reminder.findFirst({
+      where: { userId, text: s.task, dueAt: { gte: new Date(dueAt.getTime() - 60_000), lte: new Date(dueAt.getTime() + 60_000) } },
     });
+    if (!same) await prisma.reminder.create({ data: { userId, text: s.task, dueAt } });
     return "saved";
   },
 
@@ -833,15 +992,23 @@ const reminderFlow: CommandFlow = {
 /** Words that ask for the whole list. "stock" alone does not: it only opens the check. */
 const WHOLE_WORDS = [
   "all", "whole", "full", "everything", "list", "sab", "saare", "sabhi", "pura", "poora", "ellam", "muzhuvan",
-  "എല്ലാം", "മുഴുവൻ", "ലിസ്റ്റ്", "सब", "पूरी", "पूरा", "सारा",
+  "എല്ലാം", "മുഴുവൻ", "മൂവൺ", "മുവൻ", "ഗോവൻ", "ലിസ്റ്റ്", "ലിസ്റ്റിൽ", "സബ്", "सब", "पूरी", "पूरा", "सारा",
 ];
 /** Words that ask only for the product names. */
 const NAMES_WORDS = ["names", "name", "perukal", "peru", "perukalu", "naam", "നാമം", "പേരുകൾ", "പേര്", "പേരു", "नाम", "ethokke", "ethellam", "ഏതൊക്കെ", "ഏതെല്ലാം", "कौन"];
 /** Words that ask again about the last answer: "which one is it?", "what is it?" */
 const REPEAT_WORDS = ["ethanu", "ethaanu", "ethaanath", "ethanath", "ഏതാണ്", "ഏതാണത്", "ഏതാണ്", "എന്താണ്", "എന്താണത്", "enthanu", "enthu", "ഏത്", "kya", "what", "which", "kaun", "कौन सा"];
 
+/** "5 pieces (5 litres)" for a bottle counted in pieces; just "5 kg" when there is no pack. */
+function stockText(p: Product, lang: Lang): string {
+  const count = quantityText(p.stock, p.unit, lang);
+  if (p.measureUnit === p.unit) return count;
+  const total = Math.round(p.stock * p.packSize * 1000) / 1000;
+  return `${count} (${total} ${unitWord(p.measureUnit, lang)})`;
+}
+
 function stockLine(p: Product, lang: Lang): string {
-  return say.invProductLine(p.name, quantityText(p.stock, p.unit, lang), formatINR(p.pricePaise), lang);
+  return say.invProductLine(p.name, stockText(p, lang), formatINR(p.pricePaise), lang);
 }
 
 /** The product whose name or alias appears as whole words in what was said (the longest name wins). */
@@ -857,19 +1024,59 @@ function productNamed(text: string, products: Product[]): Product | null {
   return best?.product ?? null;
 }
 
+/**
+ * Words the recogniser may spell differently. Malayalam and Hindi words are matched inside the sentence,
+ * so a spelling that joins a word to a sign ("മുഴുവൻ", "ലിസ്റ്റ്") still counts. English words must match whole.
+ */
+function mentionsLoose(text: string, words: string[]): boolean {
+  const sentence = normalize(text);
+  return words.some((w) => {
+    const n = normalize(w);
+    if (!n) return false;
+    return /^[\x00-\x7F]+$/.test(n) ? containsWord(text, [w]) !== null : sentence.includes(n);
+  });
+}
+
+/** A product named with a near spelling ("സൺഫ്ലവർ ഓയിൽ" for the saved "സ്ലൺഫ്ലവർ ഓയിൽ"). Only close matches count. */
+function productNearby(text: string, products: Product[]): Product | null {
+  const tokens = normalize(text).split(" ").filter(Boolean);
+  let best: { product: Product; score: number } | null = null;
+  for (const p of products) {
+    for (const name of [p.name, ...p.aliases]) {
+      const n = normalize(name);
+      const words = n.split(" ").length;
+      for (let len = Math.max(1, words - 1); len <= words + 1; len++) {
+        for (let i = 0; i + len <= tokens.length; i++) {
+          const score = similarity(tokens.slice(i, i + len).join(" "), n);
+          if (score >= 0.8 && (!best || score > best.score)) best = { product: p, score };
+        }
+      }
+    }
+  }
+  return best?.product ?? null;
+}
+
+/** Words that ask for the price of one unit: "how much for one piece", "per piece", "ഒരു പീസിന്". */
+const PER_UNIT_PRICE_WORDS = ["for one", "one piece", "per piece", "each", "per unit", "ek ka", "ഒരു പീസിന്", "പീസിന്", "ഒന്നിന്", "ഓരോന്നിന്"];
+
+/** True when the question is about the price (any price word, or the price of one unit). */
+function asksPriceQuestion(text: string): boolean {
+  return mentionsLoose(text, [...PRICE_WORDS, ...PER_UNIT_PRICE_WORDS]);
+}
+
 function answerProduct(p: Product, asksPrice: boolean, state: FlowState, lang: Lang): FlowOutput {
-  const stock = quantityText(p.stock, p.unit, lang);
+  const stock = stockText(p, lang);
   const price = formatINR(p.pricePaise);
   return {
     reply: asksPrice ? say.invPriceReply(p.name, price, stock, lang) : say.invStockReply(p.name, stock, lang),
-    state: { ...state, lastSummary: `Checked ${asksPrice ? "price" : "stock"} of ${p.name}` },
+    state: { ...state, lastProductId: p.id, lastSummary: `Checked ${asksPrice ? "price" : "stock"} of ${p.name}` },
     card: { title: p.name, lines: [stockLine(p, lang)] },
   };
 }
 
 function wholeList(products: Product[], state: FlowState, lang: Lang): FlowOutput {
   return {
-    reply: say.invAllReply(products.length, lang),
+    reply: say.invAllReply(products.length, products.map((p) => p.name).join(", "), lang),
     state: { ...state, lastSummary: `Checked full stock list: ${products.length} products` },
     card: { title: say.invAllTitle(lang), lines: products.map((p) => stockLine(p, lang)) },
   };
@@ -886,7 +1093,7 @@ function namesOnly(products: Product[], state: FlowState, lang: Lang): FlowOutpu
 function lowStock(products: Product[], state: FlowState, lang: Lang): FlowOutput {
   const low = products.filter((p) => p.stock < p.lowStockThreshold);
   return {
-    reply: say.invLowReply(low.length, lang),
+    reply: say.invLowReply(low.length, low.map((p) => p.name).join(", "), lang),
     state: { ...state, lastSummary: `Checked low stock: ${low.length} products` },
     card: { title: say.invLowTitle(lang), lines: low.map((p) => stockLine(p, lang)) },
   };
@@ -906,8 +1113,14 @@ const inventoryFlow: CommandFlow = {
   readOnly: true,
   confirmWords: [],
 
-  // The start phrase opens the check. Words after it in the same sentence are the first question.
+  // The start phrase only opens the check ("Stock nokkam"): the question comes next. Words after it are the first question.
   async start(ctx) {
+    const products = await loadProducts(ctx.userId);
+    const asksSomething =
+      mentionsLoose(ctx.text, [...LOW_WORDS, ...TODAY_WORDS, ...WHOLE_WORDS, ...PRICE_WORDS, ...NAMES_WORDS]) ||
+      productNamed(ctx.text, products) !== null ||
+      productNearby(ctx.text, products) !== null;
+    if (!asksSomething) return { reply: say.invAsk(ctx.lang), state: { ...ctx.state } };
     return this.handle(ctx);
   },
 
@@ -919,36 +1132,42 @@ const inventoryFlow: CommandFlow = {
     const products = await loadProducts(ctx.userId);
     if (products.length === 0) {
       // An empty shop answers stock questions with "none yet". Other words get the question again.
-      const asksStock = mentionsAny(text, [...LOW_WORDS, ...TODAY_WORDS, ...WHOLE_WORDS, ...PRICE_WORDS, ...NAMES_WORDS]);
+      const asksStock = mentionsLoose(text, [...LOW_WORDS, ...TODAY_WORDS, ...WHOLE_WORDS, ...PRICE_WORDS, ...NAMES_WORDS]);
       if (!asksStock) return { reply: say.invAsk(lang), state };
-      return { reply: say.invAllReply(0, lang), state: { ...state, lastSummary: "Checked stock: none yet" } };
+      return { reply: say.invAllReply(0, "", lang), state: { ...state, lastSummary: "Checked stock: none yet" } };
     }
 
     // 1. A product named in the question: its stock, or its price when price is asked.
-    const named = productNamed(text, products);
-    if (named) return answerProduct(named, mentionsAny(text, PRICE_WORDS), state, lang);
+    const named = productNamed(text, products) ?? productNearby(text, products);
+    if (named) return answerProduct(named, asksPriceQuestion(text), state, lang);
+
+    // 1b. No product named: a question about the price or amount refers to the product of the last answer.
+    const last = typeof state.lastProductId === "string" ? byId(products, state.lastProductId) : undefined;
+    const asksAboutIt = (asksPriceQuestion(text) || mentionsLoose(text, QUESTION_WORDS));
+    const asksOther = mentionsLoose(text, [...LOW_WORDS, ...TODAY_WORDS, ...WHOLE_WORDS, ...NAMES_WORDS]);
+    if (last && asksAboutIt && !asksOther) return answerProduct(last, asksPriceQuestion(text), state, lang);
 
     // 2. Word lists for the common questions.
-    if (mentionsAny(text, LOW_WORDS)) return lowStock(products, state, lang);
-    if (mentionsAny(text, TODAY_WORDS)) return addedToday(products, state, lang);
-    if (mentionsAny(text, NAMES_WORDS)) return namesOnly(products, state, lang);
-    if (mentionsAny(text, WHOLE_WORDS)) return wholeList(products, state, lang);
+    if (mentionsLoose(text, LOW_WORDS)) return lowStock(products, state, lang);
+    if (mentionsLoose(text, TODAY_WORDS)) return addedToday(products, state, lang);
+    if (mentionsLoose(text, NAMES_WORDS)) return namesOnly(products, state, lang);
+    if (mentionsLoose(text, WHOLE_WORDS)) return wholeList(products, state, lang);
 
     // 3. "Which one is it?" after an answer: say the answer again.
-    if (typeof state.lastReply === "string" && mentionsAny(text, REPEAT_WORDS)) {
+    if (typeof state.lastReply === "string" && mentionsLoose(text, REPEAT_WORDS)) {
       return { reply: state.lastReply, state };
     }
 
     // 4. A name the exact match misses ("oil" for two oils, a near spelling): offer the choices.
     const hit = matchProduct(text, products);
-    if (hit.kind === "match") return answerProduct(byId(products, hit.productId)!, mentionsAny(text, PRICE_WORDS), state, lang);
+    if (hit.kind === "match") return answerProduct(byId(products, hit.productId)!, asksPriceQuestion(text), state, lang);
     if (hit.kind === "candidates") {
       const options = hit.candidates.map((c) => byId(products, c.productId)!.name);
       return { reply: say.choose(options[0]!, options[1] ?? "", lang), state };
     }
 
     // 5. Any other wording: the model reads the question and fetches the answer from the shop's own data.
-    const read = await inventoryIntent(text, products.map((p) => p.name));
+    const read = await inventoryIntent(text, products.map((p) => p.name), contextFor(ctx.history));
     const byName = read.product ? products.find((p) => p.name === read.product) : undefined;
     if (byName && (read.intent === "product_stock" || read.intent === "product_price")) {
       return answerProduct(byName, read.intent === "product_price", state, lang);
@@ -958,6 +1177,12 @@ const inventoryFlow: CommandFlow = {
     if (read.intent === "low_stock") return lowStock(products, state, lang);
     if (read.intent === "added_today") return addedToday(products, state, lang);
 
+    // Only the start phrase again ("stock nokkam" inside the check): ask what to check, do not say it was not understood.
+    if (matchStartFuzzy(text)?.command === "INVENTORY") return { reply: say.invAsk(lang), state };
+    // A stock question about a name that is not in the list ("CFL bulb stock ഉണ്ടോ?").
+    if (mentionsLoose(text, [...QUESTION_WORDS, "ഉണ്ടോ", "സ്റ്റോക്കിലുണ്ടോ", "stock", "സ്റ്റോക്ക്", "है?", "hai"])) {
+      return { reply: say.invNotInList(lang), state };
+    }
     return { reply: say.invNotUnderstood(lang), state };
   },
 

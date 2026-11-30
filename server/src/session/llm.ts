@@ -1,6 +1,7 @@
 import { chatCompletion } from "../voice/chat.js";
 import { understand, type Understanding } from "../voice/understand.js";
 import { parseNumber } from "./numbers.js";
+import { withContext } from "./context.js";
 
 // Model-backed helpers for the command flows. Each returns null or a safe default when the model
 // fails, so a flow can ask the shopkeeper again rather than invent data.
@@ -9,9 +10,9 @@ export type UpdateFields = { name: string | null; priceRupees: number | null; st
 export type ReminderFields = { task: string | null; dueAtIso: string | null };
 
 /** Items, quantities, units and prices in a shopkeeper's sentence (billing, add product). */
-export async function understandItems(text: string, language?: "hi" | "ml" | "en"): Promise<Understanding | null> {
+export async function understandItems(text: string, language?: "hi" | "ml" | "en", context = ""): Promise<Understanding | null> {
   try {
-    return await understand(text, language);
+    return await understand(text, language, context);
   } catch (err) {
     console.error("Understanding failed in flow:", err);
     return null;
@@ -30,7 +31,7 @@ function parseJsonObject(reply: string): unknown {
 }
 
 /** "Tomato price 35, stock 10 kilo": which product, the new price (rupees) and the new stock. */
-export async function extractUpdate(text: string): Promise<UpdateFields> {
+export async function extractUpdate(text: string, context = ""): Promise<UpdateFields> {
   const empty: UpdateFields = { name: null, priceRupees: null, stock: null, stockUnit: null };
   try {
     const reply = await chatCompletion([
@@ -43,7 +44,7 @@ export async function extractUpdate(text: string): Promise<UpdateFields> {
           '"price" means price in rupees; "stock" means stock quantity. ' +
           "Do not explain.",
       },
-      { role: "user", content: text },
+      { role: "user", content: withContext(text, context) },
     ]);
     const obj = parseJsonObject(reply) as { name?: unknown; price_rupees?: unknown; stock?: unknown; stock_unit?: unknown } | null;
     if (!obj) return empty;
@@ -62,7 +63,7 @@ export async function extractUpdate(text: string): Promise<UpdateFields> {
 }
 
 /** "Remind me to add oil stock. Tomorrow 10 am": the task and the due time as an ISO string. */
-export async function parseReminder(text: string, nowIso: string): Promise<ReminderFields> {
+export async function parseReminder(text: string, nowIso: string, context = ""): Promise<ReminderFields> {
   const empty: ReminderFields = { task: null, dueAtIso: null };
   try {
     const reply = await chatCompletion([
@@ -70,10 +71,10 @@ export async function parseReminder(text: string, nowIso: string): Promise<Remin
         role: "system",
         content:
           `Current time is ${nowIso} (India, UTC+05:30). From the shopkeeper's sentence return ONLY one JSON object: ` +
-          '{"task": short task in English or null, "due_at": ISO 8601 date-time with +05:30, or null if no day or time is given}. ' +
+          '{"task": short task in the words the shopkeeper used, or null, "due_at": ISO 8601 date-time with +05:30, or null if no day or time is given}. ' +
           "Do not explain.",
       },
-      { role: "user", content: text },
+      { role: "user", content: withContext(text, context) },
     ]);
     const obj = parseJsonObject(reply) as { task?: unknown; due_at?: unknown } | null;
     if (!obj) return empty;
@@ -88,13 +89,13 @@ export async function parseReminder(text: string, nowIso: string): Promise<Remin
 }
 
 /** A number in a short reply ("Nalpathu", "forty", "40 rupees"). Words first, then the model. */
-export async function numberFromReply(text: string): Promise<number | null> {
+export async function numberFromReply(text: string, context = ""): Promise<number | null> {
   const local = parseNumber(text);
   if (local !== null) return local;
   try {
     const reply = await chatCompletion([
       { role: "system", content: 'Return ONLY a JSON object {"number": N} with the number in the reply, or {"number": null}.' },
-      { role: "user", content: text },
+      { role: "user", content: withContext(text, context) },
     ], 10_000);
     const obj = parseJsonObject(reply) as { number?: unknown } | null;
     return typeof obj?.number === "number" ? obj.number : null;
@@ -108,7 +109,7 @@ export async function numberFromReply(text: string): Promise<number | null> {
  * The model may only answer with one of the names it is given, so it cannot invent a product.
  * Returns null when it is unsure or when the model fails.
  */
-export async function resolveProduct(query: string, names: string[]): Promise<string | null> {
+export async function resolveProduct(query: string, names: string[], context = ""): Promise<string | null> {
   if (names.length === 0) return null;
   try {
     const reply = await chatCompletion(
@@ -121,7 +122,7 @@ export async function resolveProduct(query: string, names: string[]): Promise<st
             'Return ONLY one JSON object: {"product": the exact name from that list the shopkeeper means, or null if none fits}. ' +
             "Never return a name that is not in the list.",
         },
-        { role: "user", content: query },
+        { role: "user", content: withContext(query, context) },
       ],
       15_000,
     );
@@ -140,7 +141,7 @@ export type InventoryIntent = (typeof INVENTORY_INTENTS)[number];
  * recognise the sentence. The product must be one of the shop's own names, so it cannot be invented.
  * Returns "none" when unsure or when the model fails (the shopkeeper is then asked again).
  */
-export async function inventoryIntent(query: string, names: string[]): Promise<{ intent: InventoryIntent; product: string | null }> {
+export async function inventoryIntent(query: string, names: string[], context = ""): Promise<{ intent: InventoryIntent; product: string | null }> {
   if (names.length === 0) return { intent: "none", product: null };
   try {
     const reply = await chatCompletion(
@@ -155,7 +156,7 @@ export async function inventoryIntent(query: string, names: string[]): Promise<{
             '"product_price" (the price of one product), "none" (not a stock question); "product": the exact name from the list ' +
             "that the question is about, or null}. Never return a product name that is not in the list.",
         },
-        { role: "user", content: query },
+        { role: "user", content: withContext(query, context) },
       ],
       8_000,
     );

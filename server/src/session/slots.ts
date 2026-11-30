@@ -1,5 +1,5 @@
 import { normalize } from "../data/matching.js";
-import { unitAlias } from "../data/units.js";
+import { unitAlias, type BaseUnit } from "../data/units.js";
 import { numberWord } from "./numbers.js";
 
 // Reads every detail a shopkeeper gives in one sentence: quantity, unit, price and price basis.
@@ -38,6 +38,74 @@ function numericValue(token: string): number | null {
 /** True when one of the words sits within two tokens before position i. */
 function nearBefore(tokens: string[], i: number, words: string[]): boolean {
   return tokens.slice(Math.max(0, i - 2), i).some((t) => words.includes(t));
+}
+
+export type Pack = {
+  count: { quantity: number; unit: BaseUnit };
+  measure: { unit: BaseUnit; size: number };
+};
+
+/**
+ * "1 litre, 5 piece": a product sold by the measure (litre) and counted in pieces. Null unless the sentence has
+ * one count (piece, packet, box) and one measure (kg, litre) with their numbers.
+ */
+export function readPack(text: string): Pack | null {
+  const tokens = normalize(text).split(" ").filter(Boolean);
+  const pairs: { value: number; alias: { base: BaseUnit; factor: number } }[] = [];
+  tokens.forEach((token, i) => {
+    const value = numericValue(token);
+    const alias = unitAlias(tokens[i + 1] ?? "");
+    if (value !== null && alias) pairs.push({ value, alias });
+  });
+  const count = pairs.find((p) => p.alias.base === "piece" || p.alias.base === "packet" || p.alias.base === "box");
+  const measure = pairs.find((p) => p.alias.base === "kg" || p.alias.base === "litre");
+  if (!count || !measure) return null;
+  return {
+    count: { quantity: count.value, unit: count.alias.base },
+    measure: { unit: measure.alias.base, size: Math.round(measure.value * measure.alias.factor * 1000) / 1000 },
+  };
+}
+
+/**
+ * A correction in a product name: "ഉരുളക്കിഴങ്ങ് കുരുവിളക്കിഴങ്ങല്ല" (potato, not kuruvila). The word with the negation
+ * is the wrong name; the other name is the right one. Null when the sentence is not a correction.
+ */
+export function correctionOf(text: string): { rejected: string; accepted: string } | null {
+  const ATTACHED = ["ല്ല"]; // Malayalam negation fused to the word: കുരുവിളക്കിഴങ്ങല്ല
+  const STANDALONE = ["അല്ല", "nahi", "नहीं"]; // negation as a word after the wrong name
+  const words = text.replace(/[.,!?।]/g, " ").split(/\s+/).filter(Boolean);
+  const accepted: string[] = [];
+  let rejected: string | null = null;
+  for (const w of words) {
+    const suffix = ATTACHED.find((n) => w.endsWith(n) && w.length > n.length);
+    if (suffix) {
+      rejected = normalize(w.slice(0, -suffix.length));
+      continue;
+    }
+    if (STANDALONE.includes(w)) {
+      const prev = accepted.pop();
+      if (prev) rejected = normalize(prev);
+      continue;
+    }
+    // Numbers and units are not part of a name.
+    if (numericValue(w) === null && !unitAlias(w)) accepted.push(w);
+  }
+  if (!rejected || accepted.length === 0) return null;
+  return { rejected, accepted: accepted.join(" ") };
+}
+
+/** Words that are never part of a product name: numbers, units, prices and the words around them. */
+const NOT_A_NAME = [...CURRENCY, ...PRICE, ...PER_UNIT, ...WHOLE, "for", "one", "each", "per", "at", "rs", "product", "add", "new", "naya", "jodo", "joda", "puthiya", "cherkkam", "cherkkuka", "ചേർക്കൂ", "ചേർക്കാം", "പുതിയ", "പ്രോഡക്റ്റ്", "ഉണ്ട്"];
+
+/**
+ * The product name in a sentence, read from the words when the model gives none: whatever is left after
+ * the numbers, units, prices and command words. "സൺഫ്ലവർ ഓയിൽ 1 ലിറ്റർ 5 പീസ്" gives "സൺഫ്ലവർ ഓയിൽ".
+ */
+export function nameFromWords(text: string): string {
+  return normalize(text)
+    .split(" ")
+    .filter((t) => t && numericValue(t) === null && !unitAlias(t) && !NOT_A_NAME.includes(t))
+    .join(" ");
 }
 
 /**

@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { matchStartFuzzy } from "./commands.js";
-import { readSlots } from "./slots.js";
+import { correctionOf, nameFromWords, readSlots } from "./slots.js";
+
+describe("nameFromWords", () => {
+  it("keeps the product name and drops the numbers, units and command words", () => {
+    expect(nameFromWords("സൺഫ്ലവർ ഓയിൽ 1 ലിറ്റർ 5 പീസ്.")).toBe("സൺഫ്ലവർ ഓയിൽ");
+    expect(nameFromWords("Biscuit 3 packets at 40 rupees each")).toBe("biscuit");
+  });
+});
 
 describe("Malayalam start phrases", () => {
   it("opens a new bill from 'puthiya bill edukku' and its Malayalam forms", () => {
@@ -77,5 +84,14 @@ describe("readSlots (add product, in one sentence)", () => {
     expect(s.quantity).toBeUndefined();
     expect(s.unit).toBeUndefined();
     expect(s.price).toBeUndefined();
+  });
+});
+
+describe("correctionOf (a corrected product name)", () => {
+  it("takes the name without the negation as right, and the negated name as wrong", () => {
+    expect(correctionOf("ഉരുളക്കിഴങ്ങ് കുരുവിളക്കിഴങ്ങല്ല")).toEqual({ rejected: "കുരുവിളക്കിഴങ്ങ", accepted: "ഉരുളക്കിഴങ്ങ്" });
+  });
+  it("is null for an ordinary sentence", () => {
+    expect(correctionOf("കുരുവിളക്കിഴങ്ങ് 10 കിലോ")).toBeNull();
   });
 });

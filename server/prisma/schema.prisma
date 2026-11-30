@@ -85,6 +85,10 @@ model Product {
   name              String
   aliases           String[] @default([])
   unit              String
+  // How the shop counts its stock (piece, packet, box). Null means the same as unit (existing products).
+  countUnit         String?
+  // How much of `unit` one counted unit holds (a 1 litre bottle: countUnit piece, packSize 1).
+  packSize          Decimal @default(1) @db.Decimal(12, 3)
   pricePaise        Int
   costPaise         Int?
   stock             Decimal  @default(0) @db.Decimal(12, 3)

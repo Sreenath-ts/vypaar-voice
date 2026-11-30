@@ -13,11 +13,11 @@ const pick = <T>(lang: Lang, v: { en: T; hi: T; ml: T }): T => v[lang];
 
 // Unit names as spoken in each language. Malayalam and Hindi speech must not switch to English words.
 const UNIT_WORDS: Record<BaseUnit, { en: string; hi: string; ml: string }> = {
-  kg: { en: "kg", hi: "kilo", ml: "കിലോ" },
-  litre: { en: "litre", hi: "litre", ml: "ലിറ്റർ" },
-  piece: { en: "piece", hi: "piece", ml: "പീസ്" },
-  packet: { en: "packet", hi: "packet", ml: "പാക്കറ്റ്" },
-  box: { en: "box", hi: "box", ml: "ബോക്സ്" },
+  kg: { en: "kg", hi: "किलो", ml: "കിലോ" },
+  litre: { en: "litre", hi: "लीटर", ml: "ലിറ്റർ" },
+  piece: { en: "piece", hi: "पीस", ml: "പീസ്" },
+  packet: { en: "packet", hi: "पैकेट", ml: "പാക്കറ്റ്" },
+  box: { en: "box", hi: "बॉक्स", ml: "ബോക്സ്" },
 };
 
 /** "3 pieces" in English, "3 പീസ്" in Malayalam. The number is always digits. */
@@ -89,6 +89,18 @@ export const say = {
       hi: `Bill ${total} rupaye, discount ${discount}. OK bolein save karne ke liye, ya cancel.`,
       ml: `Bill ${total} rupa, discount ${discount}. OK parayu save cheyyan, allenkil cancel.`,
     }),
+  billAskQty: (name: string, lang: Lang) =>
+    pick(lang, {
+      en: `How many ${name}?`,
+      hi: `${name} kitna?`,
+      ml: `${name} ethra?`,
+    }),
+  lowAfterSave: (list: string, lang: Lang) =>
+    pick(lang, {
+      en: `Stock is low now: ${list}. Please reorder.`,
+      hi: `Stock kam ho gaya hai: ${list}. Mangwaane ka soch lijiye.`,
+      ml: `Stock kuranju: ${list}. Vaangaan ormippikkuka.`,
+    }),
   lowStock: (left: string, name: string, lang: Lang) =>
     pick(lang, {
       en: `Only ${left} left of ${name}. Continue?`,
@@ -118,23 +130,39 @@ export const say = {
   salesLabel: (period: "today" | "two_weeks" | "month", lang: Lang) =>
     pick(lang, {
       en: { today: "Today", two_weeks: "Last two weeks", month: "This month" }[period],
-      hi: { today: "Aaj", two_weeks: "Pichle do hafte", month: "Is mahine" }[period],
-      ml: { today: "Innu", two_weeks: "Kazhinja randu aazhcha", month: "Ee maasam" }[period],
+      hi: { today: "आज", two_weeks: "पिछले दो हफ्ते", month: "इस महीने" }[period],
+      ml: { today: "ഇന്ന്", two_weeks: "കഴിഞ്ഞ രണ്ട് ആഴ്ച", month: "ഈ മാസം" }[period],
     }),
   salesSummary: (label: string, bills: number, amount: string, lang: Lang) =>
     pick(lang, {
       en: `${label}: ${bills} bills, ${amount} rupees.`,
-      hi: `${label}: ${bills} bill, ${amount} rupaye.`,
-      ml: `${label}: ${bills} bill, ${amount} rupa.`,
+      hi: `${label}: ${bills} बिल, ${amount} रुपये।`,
+      ml: `${label}: ${bills} ബിൽ, ${amount} രൂപ.`,
     }),
   salesNone: (label: string, lang: Lang) =>
-    pick(lang, { en: `${label}: no sales yet.`, hi: `${label}: abhi tak koi bikri nahin.`, ml: `${label}: ippol vilpana illa.` }),
+    pick(lang, { en: `${label}: no sales yet.`, hi: `${label}: अभी तक कोई बिक्री नहीं।`, ml: `${label}: ഇതുവരെ വിൽപ്പന ഇല്ല.` }),
   profitItem: (name: string, amount: string, lang: Lang) =>
     pick(lang, {
       en: `${name} made the most profit: ${amount} rupees.`,
-      hi: `Sabse zyada munafa ${name} se: ${amount} rupaye.`,
-      ml: `Ettavum laabham ${name} : ${amount} rupa.`,
+      hi: `सबसे ज़्यादा मुनाफा ${name}: ${amount} रुपये।`,
+      ml: `ഏറ്റവും കൂടുതൽ ലാഭം ${name}: ${amount} രൂപ.`,
     }),
+  // Without a cost entered, profit is unknown: the answer is the most sold, not the most profit.
+  mostSold: (name: string, amount: string, lang: Lang) =>
+    pick(lang, {
+      en: `${name} sold the most: ${amount} rupees.`,
+      hi: `सबसे ज़्यादा बिका ${name}: ${amount} रुपये।`,
+      ml: `ഏറ്റവും കൂടുതൽ വിറ്റത് ${name}: ${amount} രൂപ.`,
+    }),
+  mostSoldTitle: (lang: Lang) => pick(lang, { en: "Most sold", hi: "सबसे ज़्यादा बिका", ml: "ഏറ്റവും കൂടുതൽ വിറ്റത്" }),
+  profitTitle: (lang: Lang) => pick(lang, { en: "Most profitable", hi: "सबसे ज़्यादा मुनाफा", ml: "ഏറ്റവും ലാഭം" }),
+  profitLine: (name: string, amount: string, lang: Lang) =>
+    pick(lang, { en: `${name}: Rs ${amount} profit`, hi: `${name}: ${amount} रुपये मुनाफा`, ml: `${name}: ${amount} രൂപ ലാഭം` }),
+  soldLine: (name: string, amount: string, lang: Lang) =>
+    pick(lang, { en: `${name}: Rs ${amount} in sales`, hi: `${name}: ${amount} रुपये की बिक्री`, ml: `${name}: ${amount} രൂപയുടെ വിൽപ്പന` }),
+  salesLine: (name: string, qty: string, amount: string, lang: Lang) =>
+    pick(lang, { en: `${name}: ${qty} sold, Rs ${amount}`, hi: `${name}: ${qty} बिके, ${amount} रुपये`, ml: `${name}: ${qty} വിറ്റു, ${amount} രൂപ` }),
+  noSalesLine: (lang: Lang) => pick(lang, { en: "No sales", hi: "कोई बिक्री नहीं", ml: "വിൽപ്പന ഇല്ല" }),
   addQuantity: (name: string, lang: Lang) =>
     pick(lang, { en: `How much ${name} is in stock?`, hi: `${name} stock mein kitna hai?`, ml: `${name} stock ethra?` }),
   badPrice: (reason: string, name: string, lang: Lang) =>
@@ -170,11 +198,12 @@ export const say = {
   invLowTitle: (lang: Lang) => pick(lang, { en: "Low stock", hi: "Kam stock", ml: "Kuranja stock" }),
   invTodayTitle: (lang: Lang) => pick(lang, { en: "Added today", hi: "Aaj jode gaye", ml: "Innu cherthathu" }),
   invAllTitle: (lang: Lang) => pick(lang, { en: "In stock", hi: "Stock mein", ml: "Stock-il" }),
-  invLowReply: (count: number, lang: Lang) =>
+  // Names are part of the answer, so the shopkeeper hears which products, not only how many.
+  invLowReply: (count: number, names: string, lang: Lang) =>
     pick(lang, {
-      en: count === 0 ? "Nothing is running low." : `${count} products are running low.`,
-      hi: count === 0 ? "Koi cheez kam nahin hai." : `${count} cheezein kam ho rahi hain.`,
-      ml: count === 0 ? "Onnum kuranjittilla." : `${count} saadhanangal kuranju varunnu.`,
+      en: count === 0 ? "Nothing is running low." : `${count} products are running low: ${names}.`,
+      hi: count === 0 ? "Koi cheez kam nahin hai." : `${count} cheezein kam ho rahi hain: ${names}.`,
+      ml: count === 0 ? "Onnum kuranjittilla." : `${count} saadhanangal kuranju varunnu: ${names}.`,
     }),
   // The names are part of the answer: a count alone does not say which product it is.
   invTodayReply: (count: number, names: string, lang: Lang) =>
@@ -183,11 +212,11 @@ export const say = {
       hi: count === 0 ? "Aaj koi naya product nahin joda gaya." : `Aaj ${count} naye product jode gaye: ${names}.`,
       ml: count === 0 ? "Innu puthiya product onnum cherthittilla." : `Innu ${count} puthiya product cherthu: ${names}.`,
     }),
-  invAllReply: (count: number, lang: Lang) =>
+  invAllReply: (count: number, names: string, lang: Lang) =>
     pick(lang, {
-      en: count === 0 ? "There are no products yet." : `You have ${count} products.`,
-      hi: count === 0 ? "Abhi koi product nahin hai." : `Aapke paas ${count} product hain.`,
-      ml: count === 0 ? "Product onnum ippol illa." : `Ningalkku ${count} product undu.`,
+      en: count === 0 ? "There are no products yet." : `You have ${count} products: ${names}.`,
+      hi: count === 0 ? "Abhi koi product nahin hai." : `Aapke paas ${count} product hain: ${names}.`,
+      ml: count === 0 ? "Product onnum ippol illa." : `Ningalkku ${count} product undu: ${names}.`,
     }),
   invNotFound: (name: string, lang: Lang) =>
     pick(lang, { en: `${name} is not in your stock list.`, hi: `${name} stock list mein nahin hai.`, ml: `${name} stock list-il illa.` }),
@@ -208,6 +237,12 @@ export const say = {
       en: `${count} ${count === 1 ? "product" : "products"}: ${names}.`,
       hi: `${count} product: ${names}.`,
       ml: `${count} ${count === 1 ? "ulpannam" : "ulpannangal"}: ${names}.`,
+    }),
+  invNotInList: (lang: Lang) =>
+    pick(lang, {
+      en: "That is not in your stock list.",
+      hi: "Yeh aapki stock list mein nahin hai.",
+      ml: "ആ സാധനം സ്റ്റോക്ക് ലിസ്റ്റിൽ ഇല്ല.",
     }),
   invNotUnderstood: (lang: Lang) =>
     pick(lang, {

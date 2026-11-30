@@ -28,17 +28,29 @@ export function formatWhen(due: Date, now: Date, lang: Lang): string {
   const diffDays = Math.round((dueDay - today) / (24 * 3600 * 1000));
   const dayWord =
     diffDays === 0
-      ? { en: "Today", hi: "Aaj", ml: "Innu" }[lang]
+      ? { en: "Today", hi: "Aaj", ml: "ഇന്ന്" }[lang]
       : diffDays === 1
-        ? { en: "Tomorrow", hi: "Kal", ml: "Naale" }[lang]
+        ? { en: "Tomorrow", hi: "Kal", ml: "നാളെ" }[lang]
         : null;
 
   const shifted = new Date(due.getTime() + IST_MS);
   const hours24 = shifted.getUTCHours();
   const minutes = shifted.getUTCMinutes();
-  const suffix = hours24 >= 12 ? "PM" : "AM";
   const hour12 = hours24 % 12 === 0 ? 12 : hours24 % 12;
-  const clock = minutes === 0 ? `${hour12} ${suffix}` : `${hour12}:${String(minutes).padStart(2, "0")} ${suffix}`;
+  const mm = minutes === 0 ? "" : `:${String(minutes).padStart(2, "0")}`;
+  // Malayalam and Hindi say the time of day in their own words (രാവിലെ 10 മണി, subah 10 baje).
+  const part = hours24 < 12 ? "morning" : hours24 < 17 ? "afternoon" : hours24 < 20 ? "evening" : "night";
+  const periodWord = {
+    en: "",
+    hi: { morning: "subah", afternoon: "dopahar", evening: "shaam", night: "raat" }[part],
+    ml: { morning: "രാവിലെ", afternoon: "ഉച്ചയ്ക്ക്", evening: "വൈകുന്നേരം", night: "രാത്രി" }[part],
+  }[lang];
+  const clock =
+    lang === "en"
+      ? `${hour12}${mm} ${hours24 < 12 ? "AM" : "PM"}`
+      : lang === "hi"
+        ? `${periodWord} ${hour12}${mm} baje`
+        : `${periodWord} ${hour12}${mm} മണി`;
 
   if (dayWord) return `${dayWord} ${clock}`;
   const month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][

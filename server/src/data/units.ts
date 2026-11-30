@@ -14,22 +14,22 @@ type Alias = { base: BaseUnit; factor: number };
 const ALIASES: Record<string, Alias> = {
   kg: { base: "kg", factor: 1 }, kgs: { base: "kg", factor: 1 }, kilo: { base: "kg", factor: 1 },
   kilos: { base: "kg", factor: 1 }, kilogram: { base: "kg", factor: 1 }, kilograms: { base: "kg", factor: 1 },
-  किलो: { base: "kg", factor: 1 }, किलोग्राम: { base: "kg", factor: 1 }, കിലോ: { base: "kg", factor: 1 },
+  किलो: { base: "kg", factor: 1 }, किलोग्राम: { base: "kg", factor: 1 }, കിലോ: { base: "kg", factor: 1 }, കെജി: { base: "kg", factor: 1 }, "കെ.ജി": { base: "kg", factor: 1 }, കിലോഗ്രാം: { base: "kg", factor: 1 },
   g: { base: "kg", factor: 0.001 }, gm: { base: "kg", factor: 0.001 }, gram: { base: "kg", factor: 0.001 },
   grams: { base: "kg", factor: 0.001 }, ग्राम: { base: "kg", factor: 0.001 }, ഗ്രാം: { base: "kg", factor: 0.001 },
   litre: { base: "litre", factor: 1 }, liter: { base: "litre", factor: 1 }, litres: { base: "litre", factor: 1 },
   liters: { base: "litre", factor: 1 }, l: { base: "litre", factor: 1 }, ltr: { base: "litre", factor: 1 },
-  ltrs: { base: "litre", factor: 1 }, लीटर: { base: "litre", factor: 1 }, ലിറ്റർ: { base: "litre", factor: 1 },
+  ltrs: { base: "litre", factor: 1 }, लीटर: { base: "litre", factor: 1 }, ലിറ്റർ: { base: "litre", factor: 1 }, ലീറ്റർ: { base: "litre", factor: 1 }, ലിറ്റ്ർ: { base: "litre", factor: 1 },
   ml: { base: "litre", factor: 0.001 }, millilitre: { base: "litre", factor: 0.001 },
   milliliter: { base: "litre", factor: 0.001 }, मिली: { base: "litre", factor: 0.001 }, മില്ലി: { base: "litre", factor: 0.001 },
   piece: { base: "piece", factor: 1 }, pieces: { base: "piece", factor: 1 }, pc: { base: "piece", factor: 1 },
   pcs: { base: "piece", factor: 1 }, nos: { base: "piece", factor: 1 }, पीस: { base: "piece", factor: 1 },
-  पीसेस: { base: "piece", factor: 1 }, പീസ്: { base: "piece", factor: 1 }, എണ്ണം: { base: "piece", factor: 1 },
+  पीसेस: { base: "piece", factor: 1 }, പീസ്: { base: "piece", factor: 1 }, പീസുകൾ: { base: "piece", factor: 1 }, എണ്ണം: { base: "piece", factor: 1 },
   packet: { base: "packet", factor: 1 }, packets: { base: "packet", factor: 1 }, pack: { base: "packet", factor: 1 },
   packs: { base: "packet", factor: 1 }, pkt: { base: "packet", factor: 1 }, पैकेट: { base: "packet", factor: 1 },
-  पैक: { base: "packet", factor: 1 }, പാക്കറ്റ്: { base: "packet", factor: 1 }, പാക്ക്: { base: "packet", factor: 1 },
+  पैक: { base: "packet", factor: 1 }, പാക്കറ്റ്: { base: "packet", factor: 1 }, പാക്കറ്റുകൾ: { base: "packet", factor: 1 }, പായ്ക്കറ്റ്: { base: "packet", factor: 1 }, പാക്ക്: { base: "packet", factor: 1 },
   box: { base: "box", factor: 1 }, boxes: { base: "box", factor: 1 }, बॉक्स: { base: "box", factor: 1 },
-  डिब्बा: { base: "box", factor: 1 }, ബോക്സ്: { base: "box", factor: 1 },
+  डिब्बा: { base: "box", factor: 1 }, ബോക്സ്: { base: "box", factor: 1 }, ബോക്സുകൾ: { base: "box", factor: 1 }, പെട്ടി: { base: "box", factor: 1 },
 };
 
 /** The base unit and conversion for a unit word, or null when the word is not a known unit. */
@@ -42,6 +42,25 @@ export function convertToBase(value: number, unitWord: string, productBase: Base
   const alias = unitAlias(unitWord);
   if (!alias || alias.base !== productBase) return null;
   return Math.round(value * alias.factor * 1000) / 1000;
+}
+
+/**
+ * A product's stock is counted in its counting unit (piece, packet, box, or the measure itself). A quantity
+ * said in the measure (1 litre) or in the counting unit (5 piece) is converted to counting units: a
+ * 1 litre bottle (packSize 1) said as "2 litre" is 2 pieces. Null when the unit does not fit the product.
+ */
+export function toCountUnits(
+  value: number,
+  unitWord: string,
+  p: { unit: BaseUnit; measureUnit: BaseUnit; packSize: number },
+): number | null {
+  const alias = unitAlias(unitWord);
+  if (!alias) return null;
+  if (alias.base === p.unit) return Math.round(value * alias.factor * 1000) / 1000;
+  if (alias.base === p.measureUnit && p.measureUnit !== p.unit && p.packSize > 0) {
+    return Math.round((value * alias.factor * 1000) / p.packSize) / 1000;
+  }
+  return null;
 }
 
 /** "2 kg", "1 piece", "3 pieces", "1 packet". Keeps at most three decimals. */

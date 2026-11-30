@@ -18,12 +18,13 @@ const SCRIPT: Record<Lang, RegExp> = {
 export function estimateConfidence(transcript: string, lang: Lang | undefined): number {
   const chars = [...transcript].filter((c) => !/\s/u.test(c));
   if (chars.length === 0) return 0;
-  const letters = chars.filter((c) => /\p{L}|\p{M}/u.test(c));
+  // Digits are speech too: "100" (a price) and "5" (a quantity) are real answers, not noise.
+  const letters = chars.filter((c) => /\p{L}|\p{M}|\p{N}/u.test(c));
   const letterShare = letters.length / chars.length;
-  if (letters.length < 2) return 0;
+  if (letters.length < 2 && !/\p{N}/u.test(transcript)) return 0;
 
-  const wordCount = transcript.split(/\s+/u).filter((w) => /\p{L}/u.test(w)).length;
-  const inScript = lang ? letters.filter((c) => SCRIPT[lang].test(c) || /[A-Za-z]/.test(c)).length / letters.length : 1;
+  const wordCount = transcript.split(/\s+/u).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+  const inScript = lang ? letters.filter((c) => SCRIPT[lang].test(c) || /[A-Za-z]/.test(c) || /\p{N}/u.test(c)).length / letters.length : 1;
   const scriptScore = lang ? inScript : 1;
 
   // Short but real phrases ("done") still score well; a single stray letter does not.

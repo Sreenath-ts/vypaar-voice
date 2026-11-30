@@ -154,7 +154,8 @@ async function completeSession(session: ActiveSession, lang: Lang): Promise<Turn
     return { reply, sessionOpen: false, sessionId: session.id };
   }
   // A read-only check saved nothing, so it closes with a neutral word, never "Saved".
-  const reply = msg(flow.readOnly ? "closed" : "completed", lang);
+  const note = flow.afterSave?.(session.state, lang) ?? null;
+  const reply = [msg(flow.readOnly ? "closed" : "completed", lang), note].filter(Boolean).join(" ");
   record(session, "helper", reply);
   await endSession(session, "COMPLETED");
   return { reply, sessionOpen: false, sessionId: session.id };
@@ -220,10 +221,11 @@ export async function handleTurn(userId: string, text: string, requested?: Lang)
         text: match.command === "INVENTORY" ? trimmed : remainderAfterStart(trimmed),
         state: fresh.state,
         memory,
+        history: [],
       });
       fresh.state = out.state;
       if (out.askingConfirm) fresh.state.awaitingConfirm = true;
-      if (FLOWS[match.command].readOnly) fresh.state.lastReply = out.reply;
+      fresh.state.lastReply = out.reply;
       record(fresh, "helper", out.reply);
       await saveProgress(fresh);
       return { reply: out.reply, sessionOpen: true, command: match.command, sessionId: fresh.id, card: out.card };
@@ -250,7 +252,7 @@ export async function handleTurn(userId: string, text: string, requested?: Lang)
   const flowConfirm =
     session.state.awaitingConfirm === true && containsWord(trimmed, FLOWS[session.command].confirmWords) !== null;
   // A read-only check (stock, sales) has nothing to confirm, so "ok" after its answer simply closes it.
-  const closesCheck = isYes && FLOWS[session.command].readOnly;
+  const closesCheck = isYes && (FLOWS[session.command].readOnly === true || FLOWS[session.command].yesFinishes === true);
   if (isComplete || closesCheck || ((isYes || flowConfirm) && awaitingAnswer)) {
     session.state.awaitingDone = false;
     return completeSession(session, sessionLang);
@@ -283,11 +285,13 @@ export async function handleTurn(userId: string, text: string, requested?: Lang)
     text: trimmed,
     state: session.state,
     memory,
+    // Every earlier turn of this command, not counting the words just said.
+    history: session.turns.slice(0, -1),
   });
   session.state = out.state;
   if (out.askingConfirm) session.state.awaitingConfirm = true;
   // A read-only check remembers its last answer, so "which one is it?" can be answered again.
-  if (FLOWS[session.command].readOnly) session.state.lastReply = out.reply;
+  session.state.lastReply = out.reply;
   record(session, "helper", out.reply);
   await saveProgress(session);
   return { reply: out.reply, sessionOpen: true, command: session.command, sessionId: session.id, card: out.card };
